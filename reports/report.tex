@@ -1,0 +1,831 @@
+% =============================================================================
+% 《手写数字识别与垃圾分类》课程设计报告
+% 适配同济大学 TongjiThesis LaTeX 模板 (基于 ctexbook)
+%
+% 使用方式：
+%   1. 单独编译：xelatex + bibtex + xelatex + xelatex
+%   2. 集成至 TongjiThesis：将 \mainmatter 之后的内容复制到模板对应位置
+% =============================================================================
+\documentclass[UTF8,a4paper,zihao=-4]{ctexbook}
+
+% ---------- 宏包 ----------
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{verbatim}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+% ---------- 中文图/表标题 ----------
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+
+% ---------- 代码风格 ----------
+\lstset{
+    basicstyle=\small\ttfamily,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny,
+    keywordstyle=\bfseries,
+    commentstyle=\itshape,
+    showstringspaces=false,
+    language=Python,
+    tabsize=4,
+}
+
+% ---------- 参考文献风格 (GB/T 7714) ----------
+% 若集成到 TongjiThesis，请使用模板自带的参考文献设置
+
+\begin{document}
+
+% ============================================================================
+% FRONTMATTER — 在 TongjiThesis 中通常放入 \begin{frontmatter}...\end{frontmatter}
+% ============================================================================
+
+\frontmatter
+
+% ---------- 中文摘要 ----------
+\chapter*{摘\quad 要}
+\addcontentsline{toc}{chapter}{摘要}
+
+手写数字识别是深度学习入门的经典任务，LeNet5 网络在 MNIST 数据集上的成功为卷积神经网络的发展奠定了重要基础。在此基础上，本课程设计将图像分类任务从 10 类手写数字扩展到 26 类生活垃圾分类，系统学习并实践了迁移学习与 Fine-Tune 的核心思想。
+
+本实验基于 Windows + Docker Desktop + WSL2 + MindSpore GPU 的容器化深度学习环境，以 MobileNetV2 为主干网络，设计并实现了三种微调策略的对比实验：冻结微调（仅训练分类头）、全量微调（所有参数参与训练）和 LoRA 微调（在 1x1 逐点卷积中插入低秩可训练分支）。实验在包含 26 类生活垃圾图片的数据集上进行，采用官方 train/test 划分，训练集 2593 张，测试/验证集 260 张。
+
+基础实验中，全量微调取得了 51.92\% 的最优验证准确率，LoRA 微调为 40.38\%，冻结微调仅为 17.31\%。在此基础上，本文进一步完成了两项扩展实验：（1）加强数据增强，准确率为 50.77\%，略低于默认增强，说明增强策略需结合数据特点；（2）加载官方 MobileNetV2 ImageNet 预训练权重并引入 warmup + cosine 学习率衰减，准确率达到 68.46\%，为所有实验中的最佳结果，验证了高质量预训练初始化和学习率调度对小样本分类任务的重要性。
+
+\vspace{2em}
+\noindent\textbf{关键词：}手写数字识别；垃圾分类；深度学习；MobileNetV2；迁移学习；Fine-Tune；LoRA；MindSpore
+
+% ---------- 目录 ----------
+\tableofcontents
+
+% ============================================================================
+% MAINMATTER — 正文
+% ============================================================================
+
+\mainmatter
+
+% ========== 第 1 章 ==========
+\chapter{绪论}
+
+\section{实验背景}
+
+图像分类是计算机视觉领域最基础也最核心的任务之一。从 1998 年 Yann LeCun 提出 LeNet5 并在 MNIST 手写数字数据集上取得突破以来，卷积神经网络（Convolutional Neural Network, CNN）经历了近三十年的快速发展。AlexNet、VGG、GoogLeNet、ResNet 等一系列更深更宽的网络相继问世，ImageNet 大规模视觉识别挑战赛（ILSVRC）的 top-5 错误率从 2010 年的 28.2\% 降至 2015 年的 3.57\%，超越人类水平。
+
+MobileNetV2 是 Google 于 2018 年提出的轻量级卷积神经网络，在 MobileNetV1 深度可分离卷积的基础上引入了线性瓶颈（linear bottleneck）和倒残差结构（inverted residual），在保持较高分类精度的同时显著降低了计算量和参数量。该网络在移动端和嵌入式设备上的部署具有明显优势，也是迁移学习任务中常用的骨干网络之一。
+
+迁移学习（Transfer Learning）和微调（Fine-Tune）是解决小数据集图像分类任务的关键手段。在标注数据稀缺的场景下，利用在大规模数据集（如 ImageNet）上预训练的模型作为特征提取器，仅训练分类头或部分高层参数，可以在一定程度上弥补数据不足的问题。近年来，低秩适应（Low-Rank Adaptation, LoRA）方法从自然语言处理领域扩展到计算机视觉，为参数高效微调提供了新的思路。
+
+垃圾分类是当前社会关注的热点问题，也是计算机视觉实际应用场景之一。传统的垃圾分类依赖人工分拣或机械筛选，效率有限且存在误分类。基于深度学习的自动分类方法有望提升分类准确率和效率，但受限于标注数据的规模和种类多样性，如何在较小数据集上获得可用的分类模型是一个值得研究的课题。
+
+\section{实验目的}
+
+本课程设计的实验目的主要包括以下几个方面：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item 理解并实践 LeNet5 卷积神经网络在 MNIST 手写数字识别上的基本流程，掌握深度学习图像分类的入门知识；
+    \item 学习并搭建 Windows + Docker Desktop + WSL2 + MindSpore GPU 的容器化深度学习环境，解决 Windows 平台下深度学习框架的 GPU 支持问题；
+    \item 以 MobileNetV2 为主干网络，系统掌握迁移学习与 Fine-Tune 的思想和方法；
+    \item 设计并对比三种微调策略（冻结微调、全量微调、LoRA 微调）在 26 类垃圾分类任务上的表现，分析各自的优劣；
+    \item 通过加强数据增强的改进实验，探索数据增强对分类准确率的影响；
+    \item 引入官方 MobileNetV2 ImageNet 预训练权重和 warmup + cosine 学习率衰减，验证高质量初始化和学习率调度对小样本分类的提升效果；
+    \item 撰写规范的课程设计报告，培养实验记录、结果分析与学术写作能力。
+\end{enumerate}
+
+\section{本文主要工作}
+
+本文围绕手写数字识别与垃圾分类两个任务展开，主要完成以下工作：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item 实现了 LeNet5 网络结构用于 MNIST 手写数字识别的入门实验，验证了卷积神经网络在图像分类任务上的基本能力；
+    \item 搭建了基于 Docker + WSL2 的 MindSpore GPU 容器化训练环境，能够在 Windows 主机上调用 NVIDIA GPU 进行深度学习训练；
+    \item 参考 MobileNetV2 的公开设计思想，基于 MindSpore 重新组织并实现了完整的网络结构，包含卷积模块、倒残差模块和全局平均池化分类头；
+    \item 设计并实现了数据加载、模型定义、训练评估、日志记录、曲线绘制等完整模块，构成可复用的实验代码框架；
+    \item 完成了冻结微调、全量微调和 LoRA 微调三种策略的对比实验，从可训练参数量、训练时间、显存占用和验证准确率多个维度进行分析；
+    \item 设计了加强数据增强的改进实验，完成实验并分析了增强强度对分类准确率的影响；
+    \item 引入官方 MobileNetV2 ImageNet 预训练权重，结合 warmup + cosine 学习率衰减进行全量微调，验证了高质量初始化和学习率调度对小样本分类任务的显著提升效果。
+\end{enumerate}
+
+
+% ========== 第 2 章 ==========
+\chapter{实验环境与数据集}
+
+\section{Docker + WSL2 + MindSpore GPU 环境}
+
+深度学习框架在 Windows 操作系统上的 GPU 支持历来是实践的难点之一。MindSpore 官方 FAQ 明确指出，Windows + GPU 的原生支持尚不完善，推荐通过 WSL2（Windows Subsystem for Linux 2）+ Docker 的链路来实现 GPU 调用。本实验采用此方案，完整的环境链路如下：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item 在 Windows 主机上安装 NVIDIA 显卡驱动（驱动需支持 WSL2 CUDA）；
+    \item 安装 WSL2 并配置为 Docker Desktop 的后端引擎；
+    \item 在 Docker Desktop 中启用 WSL2 backend 和 GPU 支持；
+    \item 拉取 MindSpore GPU Docker 镜像并启动容器；
+    \item 将项目目录通过 volume 挂载到容器内部，在容器中运行训练脚本。
+\end{enumerate}
+
+实验所用 GPU 为 NVIDIA GeForce RTX 4060 Laptop GPU，显存约 8 GB。该 GPU 基于 Ada Lovelace 架构，支持 CUDA 12.x，在单精度浮点计算方面具备良好性能，能够满足本实验中 MobileNetV2 模型的训练需求。
+
+MindSpore GPU 镜像优先使用华为云 SWR 镜像仓库中的官方镜像：
+\begin{verbatim}
+swr.cn-south-1.myhuaweicloud.com/mindspore/mindspore-gpu-cuda11.6:2.0.0
+\end{verbatim}
+
+若该镜像不可用，可替代使用 Docker Hub 旧版镜像：
+\begin{verbatim}
+mindspore/mindspore-gpu:1.0.0
+mindspore/mindspore-gpu:runtime
+\end{verbatim}
+
+\section{GPU 验证与容器运行方式}
+
+在启动训练之前，需确认 Docker 容器能够正确识别和调用主机 GPU。首先使用 NVIDIA 官方 CUDA 镜像进行验证：
+\begin{verbatim}
+docker run --rm --gpus all \
+  nvidia/cuda:12.2.0-base-ubuntu22.04 nvidia-smi
+\end{verbatim}
+
+上述命令若能正确输出 GPU 信息（含型号、驱动版本、CUDA 版本等），则表明 Docker + GPU 的链路通畅。
+
+项目使用 docker-compose 管理容器配置，关键配置项包括：启用 GPU 访问（\texttt{gpus: all}）、挂载项目目录（\texttt{./:/workspace}）、设置共享内存大小（\texttt{shm\_size: "8gb"}）以及设置环境变量（\texttt{DEVICE\_TARGET: GPU}）。构建和运行命令如下：
+
+\begin{verbatim}
+docker compose build
+docker compose run --rm mindspore-gpu bash
+\end{verbatim}
+
+进入容器后，需验证 MindSpore 的 GPU 可用性：
+\begin{verbatim}
+docker compose run --rm mindspore-gpu python \
+  -c "import mindspore; mindspore.run_check()"
+\end{verbatim}
+
+\section{垃圾分类数据集介绍}
+
+本实验使用的垃圾分类数据集包含 26 个类别，涵盖日常生活中常见的垃圾和可回收物品。数据按类别分文件夹存放（ImageFolder 格式），具体类别包括：Banana Peel（香蕉皮）、Basketball（篮球）、Battery（电池）、Broom（扫帚）、Cans（易拉罐）、Cardboard（纸板）、Ceramic Bowl（陶瓷碗）、Dirty Cloth（脏布）、Disposable Chopsticks（一次性筷子）、Eggshell（蛋壳）、Fluorescent lamp（荧光灯）、Glass Bottle（玻璃瓶）、Glassware（玻璃器皿）、Hats（帽子）、Lighter（打火机）、Metalware（金属器皿）、Newspaper（报纸）、Old Mirror（旧镜子）、Orange Peel（橘子皮）、Paint bucket（油漆桶）、Paper（纸）、Plastic Bottle（塑料瓶）、Seashell（贝壳）、Tablet capsules（药片胶囊）、Toothbrush（牙刷）、Vegetable Leaf（蔬菜叶）。
+
+数据集采用官方 train/test 划分。训练集共 2593 张图片，测试/验证集共 260 张图片。各类别大致均匀分布，每类约 100 张训练样本。数据集目录结构如下：
+
+\begin{verbatim}
+data/garbage_official/
+├── train/
+│   ├── Banana Peel/
+│   ├── Basketball/
+│   └── ...
+└── test/
+    ├── Banana Peel/
+    ├── Basketball/
+    └── ...
+\end{verbatim}
+
+\section{数据预处理}
+
+数据预处理流程包括以下步骤：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{尺寸缩放}：将所有图片缩放至 $224 \times 224$ 像素（MobileNetV2 标准输入尺寸）；
+    \item \textbf{归一化}：使用 ImageNet 数据集的均值和标准差进行归一化，均值为 $(0.485, 0.456, 0.406)$，标准差为 $(0.229, 0.224, 0.225)$；
+    \item \textbf{随机水平翻转}：训练集以 0.5 的概率进行随机水平翻转，作为基本数据增强；
+    \item \textbf{通道格式转换}：将图像格式从 HWC 转换为 CHW，以适配 MindSpore 的输入要求。
+\end{enumerate}
+
+此外，改进实验中启用了更强的数据增强策略（\texttt{--strong\_aug}），在随机水平翻转的基础上额外加入：
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{颜色扰动}：亮度调整幅度 $\pm 0.25$，对比度调整幅度 $\pm 0.25$，饱和度调整幅度 $\pm 0.2$；
+    \item \textbf{随机旋转}：在 $[-12^\circ, 12^\circ]$ 范围内随机旋转。
+\end{enumerate}
+
+\section{数据集统计命令}
+
+可使用以下命令查看数据集统计信息：
+\begin{verbatim}
+docker compose run --rm mindspore-gpu python -c \
+  "from src.dataset import print_dataset_summary; \
+   print_dataset_summary('data/garbage_official')"
+\end{verbatim}
+
+
+% ========== 第 3 章 ==========
+\chapter{相关理论与模型方法}
+
+\section{LeNet5 与 MNIST 手写数字识别}
+
+LeNet5 是 Yann LeCun 等人在 1998 年提出的经典卷积神经网络，是最早成功应用于手写数字识别的 CNN 之一。其结构包括两个卷积层、两个池化层和三个全连接层，输入为 $32 \times 32$ 的单通道灰度图像，输出为 10 个类别的概率分布。尽管以今天的标准来看 LeNet5 结构简单、参数较少，但它完整地体现了卷积神经网络的核心组件——卷积提取局部特征、池化降低空间分辨率、全连接实现分类——这一范式至今仍是大多数 CNN 的设计基础。
+
+MNIST 数据集包含 60,000 张训练图片和 10,000 张测试图片，每张为 $28 \times 28$ 的手写数字灰度图，涵盖 0--9 共 10 个数字类别。由于数据集规模适中、类别语义清晰、预处理简单，MNIST 被视为深度学习图像分类的``Hello World''级入门任务。
+
+在本课程设计中，LeNet5 + MNIST 作为入门环节，帮助理解以下关键概念：\textbf{卷积}（局部连接与权值共享）、\textbf{池化}（降维与不变性）、\textbf{全连接}（全局特征融合）、\textbf{前向传播与反向传播}（梯度计算与参数更新）以及 \textbf{训练/验证/测试} 的流程。在此基础上，再将分类任务从 10 类灰度手写数字扩展到 26 类 RGB 彩色垃圾图片，模型从轻量的 LeNet5 替换为更强大的 MobileNetV2，实现从入门到进阶的过渡。
+
+\section{MobileNetV2 网络结构}
+
+MobileNetV2 是 Google 在 2018 年提出的高效卷积神经网络架构，其核心创新点包括：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{深度可分离卷积（Depthwise Separable Convolution）}：将标准卷积分解为深度卷积（depthwise conv）和逐点卷积（pointwise conv，即 $1 \times 1$ 卷积），显著降低参数量和计算量；
+    \item \textbf{线性瓶颈（Linear Bottleneck）}：在低维空间使用线性激活（即不使用 ReLU），减少非线性激活带来的信息损失；
+    \item \textbf{倒残差结构（Inverted Residual）}：先通过 $1 \times 1$ 卷积扩张通道数（expansion），再进行深度卷积，最后通过 $1 \times 1$ 卷积压缩通道数（projection），与标准残差块``先压缩、后扩张''的顺序相反。
+\end{enumerate}
+
+MobileNetV2 的主要结构由一系列倒残差模块堆叠而成，每层的配置由扩展比、输出通道数、重复次数和步长决定。网络的最后使用全局平均池化将特征图压缩为向量，再接一个 Dropout + Dense 层作为分类头。这一结构在保持较高分类精度的同时，具有极低的参数量和计算成本，非常适合在消费级 GPU 上进行迁移学习实验。
+
+本实验参考了 MobileNetV2 的公开设计思想，基于 MindSpore 框架重新组织并实现了 ConvBNReLU、InvertedResidual、MobileNetV2 等核心模块，并预留了 LoRA 接口以支持低秩微调实验。分类头采用``全局平均池化 + Dropout(p=0.2) + Dense(1280, 26)''的经典设计。
+
+\section{迁移学习与 Fine-Tune}
+
+迁移学习是深度学习领域的重要范式，其核心思想是将在一个任务（源域）上学到的知识迁移到另一个相关但不同的任务（目标域）中。在计算机视觉中，最常见的迁移学习方式是使用在 ImageNet（超过 1400 万张图片、1000 个类别）上预训练的卷积神经网络作为特征提取器，然后在新任务的数据集上进行微调。
+
+Fine-Tune 通常包含以下几种策略：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{冻结微调（Freeze Fine-Tune）}：冻结预训练 backbone 的所有参数，仅训练新添加的分类头。这种方法可训练参数量极少，训练速度快，适合数据量小且与预训练数据较为相似的目标任务。在本实验中该策略准确率最低；
+    \item \textbf{全量微调（Full Fine-Tune）}：所有层均参与反向传播和参数更新。这种方法学习能力最强，可以让 backbone 充分适应新任务的数据分布，但训练时间和显存占用较大，在小数据集上需要注意过拟合。在本实验中该策略准确率最高；
+    \item \textbf{部分微调（Partial Fine-Tune）}：只解冻 backbone 的最后若干层，在冻结微调和全量微调之间寻求平衡。
+\end{enumerate}
+
+本实验中，冻结微调只训练分类头中的 Dropout 和 Dense 层，可训练参数仅为 33,306 个；全量微调则让 MobileNetV2 的 features 和 classifier 全部参与训练，可训练参数为 2,291,290 个。
+
+\section{LoRA 微调方法}
+
+低秩适应（Low-Rank Adaptation, LoRA）最初由 Hu 等人在 2021 年提出，用于大型语言模型的参数高效微调。其核心思想是：冻结预训练模型的原始权重，在需要微调的线性层旁路插入低秩可训练矩阵，以较小的参数量学习任务特定的偏移量。
+
+对于原始的前向计算 $h = W x$，LoRA 将其修改为：
+\begin{equation}
+    h = W x + B A x \cdot \frac{\alpha}{r}
+\end{equation}
+其中 $W \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$ 是冻结的原始权重，$A \in \mathbb{R}^{r \times d_{\text{in}}}$ 和 $B \in \mathbb{R}^{d_{\text{out}} \times r}$ 是可训练的低秩矩阵，$r \ll \min(d_{\text{in}}, d_{\text{out}})$ 是秩（rank），$\alpha$ 是缩放系数。初始化时 $A$ 采用随机初始化（如 He 初始化），$B$ 初始化为全零，确保训练开始时 LoRA 分支输出为零，不影响原始模型的预测。
+
+LoRA 方法的关键优势在于：
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{参数效率高}：可训练参数量远小于全量微调，通常只需训练千分之一到百分之一的参数；
+    \item \textbf{推理无额外开销}：训练完成后可以将 LoRA 分支的权重合并到原始权重中（$W' = W + B A \cdot \alpha/r$），推理时计算量与原始模型一致；
+    \item \textbf{多任务切换便捷}：可以为不同任务训练不同的 LoRA 权重，共享同一个 backbone，快速切换。
+\end{enumerate}
+
+本实验将 LoRA 的思想应用于 MobileNetV2 的 $1 \times 1$ 逐点卷积层。在这些卷积层旁边插入由两个 $1 \times 1$ 卷积组成的低秩分支（LoRAConv2d），参数设置为 $r = 4$，$\alpha = 8.0$。倒残差模块中的深度卷积（depthwise conv）不添加 LoRA 分支，分类头未冻结并正常接受训练。这一策略下，可训练参数为 107,418 个，其中大部分来自分类头的 Dense 层。
+
+
+% ========== 第 4 章 ==========
+\chapter{系统设计与代码实现}
+
+\section{项目目录结构}
+
+项目采用模块化设计，将数据加载、模型定义、训练逻辑、评估、工具函数等功能分离到独立文件中，便于维护和扩展。项目目录结构如下：
+
+\begin{verbatim}
+.
+├── Dockerfile              # Docker 镜像定义
+├── docker-compose.yml      # Docker Compose 容器编排
+├── requirements.txt        # Python 依赖
+├── data/garbage_official/  # 垃圾分类数据集（官方 train/test 划分）
+├── checkpoints/            # 训练保存的 checkpoint 文件
+├── logs/                   # 训练日志（CSV 格式）
+├── results/                # 实验结果（JSON、PNG 等）
+├── reports/                # 课程设计报告
+└── src/
+    ├── dataset.py          # 数据加载与预处理
+    ├── model.py            # 模型定义（MobileNetV2、SmallCNN、LeNet5）
+    ├── lora.py             # LoRA 模块实现
+    ├── train.py            # 训练主脚本
+    ├── eval.py             # 模型评估脚本
+    ├── finetune.py         # 批量微调实验脚本
+    ├── plot_curves.py      # 训练曲线绘制
+    └── utils.py            # 工具函数
+\end{verbatim}
+
+\section{数据加载模块}
+
+数据加载模块（\texttt{src/dataset.py}）负责扫描数据集目录、按官方 train/test 划分加载训练/验证集、应用预处理与数据增强，并以 MindSpore GeneratorDataset 的形式输出。
+
+核心流程为：
+\begin{enumerate}[label=(\arabic*)]
+    \item \texttt{scan\_image\_folder()} 递归扫描指定目录下的所有图片文件，自动发现类别文件夹并建立类别名到索引的映射；
+    \item 读取官方 train/test 目录结构，分别加载训练集和测试/验证集样本；
+    \item \texttt{\_vision\_ops()} 构建图像预处理操作链：Resize $\to$ 可选增强（RandomColorAdjust, RandomRotation, RandomHorizontalFlip）$\to$ Rescale $\to$ Normalize $\to$ HWC2CHW；
+    \item \texttt{create\_dataset()} 组装 GeneratorDataset，应用预处理 map 操作和批处理 batch 操作，返回 MindSpore 数据集对象以及类别信息。
+\end{enumerate}
+
+\section{模型定义模块}
+
+模型定义模块（\texttt{src/model.py}）包含以下网络结构：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{LeNet5}：用于 MNIST 手写数字识别的经典卷积网络，包含 2 个卷积层 + 3 个全连接层，输入为单通道 $28 \times 28$ 灰度图；
+    \item \textbf{MobileNetV2}：主实验模型，由 ConvBNReLU、InvertedResidual 和全局平均池化分类头组成，支持 width multiplier、dropout 调节以及可选的 LoRA 注入；
+    \item \textbf{SmallCNN}：备用轻量模型，由 4 个步长为 2 的 ConvBNReLU 模块堆叠，用于快速验证和对比；
+    \item \textbf{ConvBNReLU}：基础卷积模块，封装了 Conv2d + BatchNorm2d + ReLU6，在特定条件下可替换为 LoRAConv2d；
+    \item \textbf{InvertedResidual}：MobileNetV2 的倒残差模块，包含可选的 expansion 层、depthwise 层和 projection 层，支持 LoRA 注入。
+\end{enumerate}
+
+模型构建通过统一的 \texttt{build\_model()} 工厂函数实现，根据模型名称、类别数、LoRA 配置等参数返回对应的网络实例。
+
+本项目参考 LeNet5、MobileNetV2、Fine-Tune 和 LoRA 等公开方法的思想，在 MindSpore 的 nn.Cell 基础上重新实现了模型结构、数据处理流程和训练评估代码，没有直接复制开源项目代码。
+
+\section{LoRA 模块实现}
+
+LoRA 模块（\texttt{src/lora.py}）实现了用于 $1 \times 1$ 卷积的低秩适配器 LoRAConv2d，以及用于全连接层的 LoRADense（备用）。
+
+LoRAConv2d 的核心设计如下：
+\begin{enumerate}[label=(\arabic*)]
+    \item 保留原始 $1 \times 1$ 卷积 \texttt{self.base}，冻结其权重（\texttt{requires\_grad = False}）；
+    \item 新增两个可训练的 $1 \times 1$ 卷积 \texttt{self.lora\_a}（in\_channels $\to$ rank）和 \texttt{self.lora\_b}（rank $\to$ out\_channels）；
+    \item 前向计算时输出为 \texttt{base(x) + lora\_b(lora\_a(x)) * scale}，其中 \texttt{scale = alpha / rank}；
+    \item \texttt{lora\_a} 使用 He 均匀初始化，\texttt{lora\_b} 使用全零初始化，保证训练开始时 LoRA 分支不影响原始输出。
+\end{enumerate}
+
+\section{训练与评估模块}
+
+训练脚本（\texttt{src/train.py}）支持以下命令行参数的灵活配置：
+
+\begin{itemize}
+    \item \texttt{--mode}：微调模式（freeze / full / lora）；
+    \item \texttt{--model}：模型选择（mobilenetv2 / smallcnn）；
+    \item \texttt{--epochs}：训练轮数（默认 20）；
+    \item \texttt{--batch\_size}：批次大小（默认 32，实验中常用 16）；
+    \item \texttt{--lr}：学习率（冻结微调和 LoRA 默认 $1 \times 10^{-3}$，全量微调默认 $1 \times 10^{-4}$）；
+    \item \texttt{--weight\_decay}：权重衰减（默认 $1 \times 10^{-4}$）；
+    \item \texttt{--lora\_rank / --lora\_alpha}：LoRA 超参数；
+    \item \texttt{--strong\_aug}：是否启用加强数据增强；
+    \item \texttt{--data\_dir}：数据集路径；
+    \item \texttt{--pretrained}：可选的预训练 checkpoint 路径。
+\end{itemize}
+
+训练使用 softmax 交叉熵损失函数和 Adam 优化器。每个 epoch 完成后记录训练损失、训练准确率、验证准确率、epoch 耗时和 GPU 显存占用等指标，以 CSV 格式追加到日志文件中。验证准确率最高的 checkpoint 被保存为 \texttt{best\_\{mode\}.ckpt}。
+
+评估脚本（\texttt{src/eval.py}）加载指定 checkpoint 并在验证集上计算 top-1 准确率。批量微调脚本（\texttt{src/finetune.py}）在一次执行中依次运行三种微调模式，便于进行系统化对比实验。
+
+\section{日志、曲线和 Checkpoint 保存}
+
+训练过程中的关键指标以 CSV 格式保存到 \texttt{logs/train\_\{mode\}.csv}，每行记录一个 epoch 的数据。训练结束后，汇总信息以 JSON 格式保存到 \texttt{results/summary\_\{mode\}.json}，包括最优验证准确率、总训练时间、参数统计等。
+
+曲线绘制脚本（\texttt{src/plot\_curves.py}）读取 CSV 日志文件，使用 matplotlib 绘制训练损失曲线和训练/验证准确率对比曲线，以 PNG 格式保存到 \texttt{results/} 目录。全量微调的训练曲线示例如图~\ref{fig:train_full_official} 所示。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{../results/train_full.png}
+\caption{全量微调训练曲线（训练损失、训练准确率与验证准确率）}
+\label{fig:train_full_official}
+\end{figure}
+
+图~\ref{fig:train_full_official} 展示了全量微调的训练过程。可以看到训练损失持续下降，训练准确率在后期已接近 1.0，而验证准确率在前期震荡上升后于第 10 个 epoch 达到峰值 51.92\%，之后出现下降，表现出一定的过拟合现象。这提示在最终评估时应使用 best checkpoint 而非最后一个 epoch 的 checkpoint。
+
+冻结微调和 LoRA 微调的训练曲线分别如图~\ref{fig:train_freeze_official} 和图~\ref{fig:train_lora_official} 所示。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{../results/train_freeze.png}
+\caption{冻结微调训练曲线}
+\label{fig:train_freeze_official}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{../results/train_lora.png}
+\caption{LoRA 微调训练曲线}
+\label{fig:train_lora_official}
+\end{figure}
+
+
+% ========== 第 5 章 ==========
+\chapter{实验设计与结果分析}
+
+\section{实验设置}
+
+所有实验在统一的配置下进行，以保证结果的可比性。实验设置参数如表~\ref{tab:exp_setup} 所示。
+
+\begin{table}[H]
+\centering
+\caption{通用实验设置}
+\label{tab:exp_setup}
+\begin{tabular}{ll}
+\toprule
+\textbf{参数} & \textbf{设置} \\
+\midrule
+模型                    & MobileNetV2 \\
+输入尺寸                & $224 \times 224$ \\
+类别数                  & 26 \\
+训练轮数（epochs）      & 20 \\
+批次大小（batch size）  & 16 \\
+优化器                  & Adam \\
+损失函数                & Softmax Cross Entropy \\
+权重衰减                & $1 \times 10^{-4}$ \\
+数据集划分              & 官方 train/test 划分（训练集 2593，验证集 260） \\
+随机种子                & 42 \\
+GPU                     & NVIDIA GeForce RTX 4060 Laptop (8 GB) \\
+MindSpore 运行模式      & GRAPH \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+三种微调策略的学习率根据各自特点分别设置：冻结微调为 $1 \times 10^{-3}$，全量微调为 $1 \times 10^{-4}$，LoRA 微调为 $1 \times 10^{-3}$。全量微调采用较低的学习率，以避免预训练权重在训练初期被大幅破坏。
+
+\section{冻结微调实验}
+
+冻结微调实验中，MobileNetV2 的 features（所有卷积层、BN 层和倒残差模块）被完全冻结，只有 classifier（Dropout + Dense 层）参与训练。可训练参数为 33,306 个，占总参数量的 1.45\%，训练总耗时 328.15 秒，峰值显存占用 3537 MB。
+
+训练曲线如图~\ref{fig:train_freeze_official} 所示。训练集准确率在前期快速上升，说明分类头在学习如何利用 backbone 提取的特征进行分类。然而，验证准确率始终停留在较低水平，最优值仅为 \textbf{17.31\%}（第 10 个 epoch）。这一结果远低于另外两种策略，也仅略高于随机猜测水平（$1/26 \approx 3.85\%$）。
+
+分析原因：本实验使用的 MobileNetV2 作为 backbone，在冻结 backbone 后，其特征提取能力固定且有限，对于 26 类垃圾分类这一需要区分大量细粒度视觉特征的复杂任务，仅靠训练一个简单的全连接分类头无法弥补 backbone 特征表达能力的不足。该结果表明，对于与预训练数据分布差异较大的目标任务，完全冻结 backbone 并不可取。
+
+\section{全量微调实验}
+
+全量微调实验中，MobileNetV2 的所有层（features + classifier）均参与训练。可训练参数为 2,291,290 个，占总参数量的 100\%，训练总耗时 544.21 秒，峰值显存占用 4623 MB。
+
+训练曲线如图~\ref{fig:train_full_official} 所示。最优验证准确率为 \textbf{51.92\%}（第 10 个 epoch），是三种策略中最高的。训练集准确率在后期接近 1.0，而验证准确率从第 10 个 epoch 的峰值之后出现一定下降，表现出过拟合趋势。
+
+全量微调取得最高准确率的原因在于：backbone 的所有卷积核能够根据垃圾分类的数据分布进行充分的适配性更新。相较于冻结微调，全量微调可以让底层特征（边缘、纹理、颜色等）和高级语义特征同时适应目标域的视觉特性。
+
+过拟合现象的出现符合预期：训练集仅 2593 张图片（26 类），属于小样本场景，而 MobileNetV2 具有超过 200 万可训练参数，在 20 个 epoch 内训练损失已接近 0，说明模型已接近``记住''训练样本。
+
+\section{LoRA 微调实验}
+
+LoRA 微调实验中，MobileNetV2 的原始 backbone 主分支被冻结，所有 $1 \times 1$ 逐点卷积层旁路插入 LoRA 低秩分支（$r = 4, \alpha = 8.0$），分类头正常训练。可训练参数为 107,418 个，训练总耗时 550.82 秒，峰值显存占用 3599 MB。
+
+训练曲线如图~\ref{fig:train_lora_official} 所示。最优验证准确率为 \textbf{40.38\%}（第 14 个 epoch），介于冻结微调和全量微调之间。值得关注的是，LoRA 微调的训练曲线与全量微调有本质区别：验证准确率虽然存在波动，但整体呈上升趋势，在第 14 个 epoch 达到最优，且与全量微调相比过拟合程度更轻。这可能意味着 LoRA 的低秩约束起到了隐式的正则化效果，使模型在参数空间中进行更保守但更稳定的更新。
+
+此外，LoRA 微调的显存占用（3599 MB）与冻结微调（3537 MB）几乎持平，但验证准确率提高了约 23 个百分点。这对显存有限的场景具有实际意义。
+
+LoRA 的总训练时间（550.82 s）比全量微调（544.21 s）略长约 6 秒。这是因为 LoRA 虽然可训练参数少，但前向计算中增加了低秩分支的计算开销，且优化器的梯度更新步骤需要对额外的 LoRA 参数进行处理。
+
+\section{三种微调策略对比分析}
+
+表~\ref{tab:finetune_compare} 汇总了三种微调策略的关键实验指标。
+
+\begin{table}[H]
+\centering
+\caption{三种微调策略实验对比}
+\label{tab:finetune_compare}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{微调策略} & \textbf{冻结层} & \textbf{LoRA 位置} & \textbf{可训练参数} & \textbf{总训练时间 (s)} & \textbf{峰值显存 (MB)} & \textbf{最优验证准确率} \\
+\midrule
+冻结微调 & backbone  & 无        & 33,306   & 328.15 & 3537 & 17.31\% \\
+全量微调 & 无        & 无        & 2,291,290& 544.21 & 4623 & 51.92\% \\
+LoRA 微调& backbone 主分支 & 1x1 conv & 107,418  & 550.82 & 3599 & 40.38\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+从上述对比中可得出以下分析：
+
+\textbf{（1）准确率对比。}全量微调 $>$ LoRA 微调 $>$ 冻结微调。全量微调以 51.92\% 的最优验证准确率领先。这一结果符合直觉：垃圾分类任务的目标域与 ImageNet 自然图像在类别语义、拍摄角度、背景复杂度等方面存在较大差异，backbone 需要充分参与训练才能有效适应新的数据分布。
+
+\textbf{（2）参数效率。}LoRA 微调以仅占全量微调 4.7\% 的可训练参数量（107,418 vs 2,291,290），取得了全量微调约 77.8\% 的准确率水平。这表明低秩适配对于 MobileNetV2 的 $1 \times 1$ 卷积层是一种有效的参数高效微调方法。LoRA 微调也远超冻结微调的 17.31\%，说明在 backbone 中引入少量可训练参数比完全冻结 backbone 更能适应新的视觉任务。
+
+\textbf{（3）显存与训练效率。}LoRA 微调的显存占用（3599 MB）与冻结微调（3537 MB）十分接近，比全量微调（4623 MB）节省约 22\% 的显存。LoRA 的训练时间（550.82 s）略长于全量微调（544.21 s），这一现象可以从两个方面解释：其一，LoRA 分支引入了额外的前向计算；其二，LoRA 微调中分类头的学习率为 $1 \times 10^{-3}$（高于全量微调的分类头学习率），优化器在更大的参数空间中搜索，可能影响收敛速度。
+
+\textbf{（4）过拟合分析。}全量微调在第 10 个 epoch 后验证准确率出现下降，而训练准确率却持续上升。这是典型的小样本过拟合现象。LoRA 微调的验证准确率虽在个别 epoch 出现波动，但整体保持上升趋势至第 14 个 epoch，说明低秩约束可能具有一定的正则化效果。冻结微调由于 backbone 不参与训练，模型容量实际上很低，准确率始终维持在较低水平。
+
+\section{模型改进实验}
+
+为进一步探索提升分类准确率的可能方向，本文设计了加强数据增强的改进实验。改进思路如下：
+
+垃圾图片的拍摄角度、光照条件、背景环境变化较大，标准的数据增强仅包含随机水平翻转，对模型的鲁棒性提升有限。加强数据增强在标准增强的基础上，额外加入颜色扰动（亮度、对比度、饱和度在给定范围内随机调整）和随机旋转（$\pm 12^\circ$），模拟真实拍摄场景的变化，以期提升模型对不同拍摄条件的泛化能力。
+
+改进实验配置：
+\begin{itemize}
+    \item \textbf{基线}：全量微调，默认增强（仅随机水平翻转），学习率 $1 \times 10^{-4}$；
+    \item \textbf{改进}：全量微调，启用加强增强（\texttt{--strong\_aug}），其他超参数与基线一致。
+\end{itemize}
+
+训练命令分别为：
+\begin{verbatim}
+# 基线
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --lr 1e-4 --batch_size 16 --epochs 20
+
+# 改进
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --lr 1e-4 --batch_size 16 --epochs 20 --strong_aug
+\end{verbatim}
+
+改进实验的结果如表~\ref{tab:improve_compare} 所示。
+
+\begin{table}[H]
+\centering
+\caption{加强数据增强改进实验对比}
+\label{tab:improve_compare}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{实验} & \textbf{改动} & \textbf{可训练参数} & \textbf{总训练时间 (s)} & \textbf{峰值显存 (MB)} & \textbf{最优验证准确率} \\
+\midrule
+基线 & 全量微调，默认增强  & 2,291,290 & 544.21 & 4623 & 51.92\% \\
+改进 & 全量微调，\texttt{--strong\_aug} & 2,291,290 & 539.55 & 4623 & 50.77\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+从实验结果来看，加强数据增强后的最优验证准确率为 50.77\%，略低于默认增强的 51.92\%，并未带来预期的性能提升。对此结果的分析如下：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item 颜色扰动（亮度、对比度、饱和度）和随机旋转可能改变了部分类别的关键视觉信息。例如，Tablet capsules（药片胶囊）的细小文字和颜色、Glass Bottle 与 Glassware 的光泽纹理、Orange Peel 与 Banana Peel 的颜色特征等，在过强的增强下可能被扭曲或掩盖；
+    \item 当前数据集每类样本量有限（约 100 张），增强强度需要更细致地调节。过强的增强等效于在原有小数据集上引入了更大的数据变异性，增加了模型的学习难度，在有限的训练轮数内难以充分收敛；
+    \item 该结果具有重要的参考价值：它说明模型改进不是简单地增加增强强度就能获得收益，而应结合数据特点选择增强策略。对于颜色和纹理是关键判别特征的垃圾分类任务，颜色扰动需更加谨慎。
+\end{enumerate}
+
+\section{拓展实验：官方预训练权重与学习率衰减}
+
+\subsection{实验目的}
+
+前述基础实验和模型改进实验均未使用 ImageNet 预训练权重，模型从随机初始化开始训练。为进一步提升分类准确率，本拓展实验引入两个关键改进：（1）使用官方 MobileNetV2 ImageNet 预训练 checkpoint 作为模型初始化；（2）在预训练权重基础上，进一步引入 warmup + cosine 学习率衰减策略。
+
+\subsection{预训练权重加载说明}
+
+本实验使用的预训练权重文件为官方 MobileNetV2 ImageNet checkpoint（\texttt{checkpoints/pretrained\_mobilenetv2.ckpt}）。加载时采用 name-only 参数匹配策略，即仅当 checkpoint 中的参数名与模型中参数名完全一致时才加载对应权重。不使用 shape fallback（按形状强行匹配）作为正式实验，因为不同层的参数可能形状相同但语义不同，按形状匹配可能导致参数错配。
+
+正式实验中，预训练权重的加载情况如下：\texttt{loaded\_by\_name = 85}（按名称成功加载 85 个参数），\texttt{loaded\_by\_shape = 0}（按形状回退加载 0 个参数），\texttt{skipped = 175}（跳过的参数，主要是分类头等任务特定层）。虽然仅加载了 85 个同名参数，但这些参数覆盖了 MobileNetV2 的主体卷积结构（ConvBNReLU 和倒残差模块），能够为模型提供较好的通用视觉特征初始化。
+
+\subsection{学习率衰减策略说明}
+
+本实验的学习率衰减采用 warmup + cosine 策略。训练前 2 个 epoch 为 warmup 阶段，学习率从 0 线性增加到初始学习率 $1 \times 10^{-4}$；之后学习率按余弦曲线从初始值衰减至最小学习率 $1 \times 10^{-6}$。其设计思想是：warmup 阶段使模型在训练初期以较小的步长进行参数更新，避免因初始梯度较大而破坏预训练权重中的有用特征；cosine 衰减使学习率从高到低平滑过渡，训练后期以极小的学习率精细调整参数，有利于收敛到更优的局部极小点。
+
+\subsection{实验配置与命令}
+
+本拓展实验基于全量微调模式，包含两组实验：
+\begin{itemize}
+    \item \textbf{官方预训练权重}：加载 MobileNetV2 ImageNet checkpoint，使用恒定学习率 $1 \times 10^{-4}$；
+    \item \textbf{官方预训练权重 + 学习率衰减}：在上述基础上，将学习率策略改为 warmup + cosine 衰减。
+\end{itemize}
+
+训练命令如下：
+\begin{verbatim}
+# 下载官方预训练权重
+docker compose run --rm mindspore-gpu python scripts/download_pretrained.py \
+  --source mindvision_imagenet --out checkpoints/pretrained_mobilenetv2.ckpt
+
+# 官方预训练权重 + 恒定学习率
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --run_name full_pretrained_name --epochs 20 --batch_size 16 \
+  --lr 1e-4 --pretrained checkpoints/pretrained_mobilenetv2.ckpt \
+  --pretrained_strategy name
+
+# 官方预训练权重 + warmup + cosine 学习率衰减
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --run_name full_pretrained_name_cosine --epochs 20 --batch_size 16 \
+  --lr 1e-4 --lr_schedule cosine --min_lr 1e-6 --warmup_epochs 2 \
+  --pretrained checkpoints/pretrained_mobilenetv2.ckpt \
+  --pretrained_strategy name
+\end{verbatim}
+
+\subsection{实验结果}
+
+拓展实验结果如表~\ref{tab:pretrained_compare} 所示，预训练权重加载情况如表~\ref{tab:pretrained_load} 所示。
+
+\begin{table}[H]
+\centering
+\caption{官方预训练权重与学习率衰减拓展实验对比}
+\label{tab:pretrained_compare}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{实验} & \textbf{预训练权重} & \textbf{学习率策略} & \textbf{可训练参数} & \textbf{总训练时间 (s)} & \textbf{峰值显存 (MB)} & \textbf{最优验证准确率} \\
+\midrule
+全量微调基线 & 无 & constant & 2,291,290 & 544.21 & 4623 & 51.92\% \\
+官方预训练权重 & MobileNetV2 ImageNet ckpt & constant & 2,291,290 & 553.97 & 4453 & 61.15\% \\
+预训练权重 + 学习率衰减 & MobileNetV2 ImageNet ckpt & cosine + warmup & 2,291,290 & 543.50 & 4453 & 68.46\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{预训练权重加载情况}
+\label{tab:pretrained_load}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{实验} & \textbf{loaded\_by\_name} & \textbf{loaded\_by\_shape} & \textbf{skipped} & \textbf{加载策略} \\
+\midrule
+官方预训练权重 & 85 & 0 & 175 & name-only \\
+预训练权重 + 学习率衰减 & 85 & 0 & 175 & name-only \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{结果分析}
+
+\textbf{（1）预训练权重的提升效果。}仅使用官方预训练权重后，最优验证准确率从 51.92\% 提升至 61.15\%，绝对提升 9.23 个百分点。这说明 ImageNet 预训练权重提供的通用视觉特征（边缘、纹理、形状等底层特征）对垃圾分类任务具有显著的迁移价值，即使数据集规模和类别语义与 ImageNet 差异较大。值得注意的是，使用预训练权重后显存占用从 4623 MB 降至 4453 MB，这可能与预训练权重的数值分布更加规整、优化器状态的有效表示有关。
+
+\textbf{（2）学习率衰减的进一步增益。}在预训练权重基础上加入 warmup + cosine 学习率衰减后，准确率进一步提升至 68.46\%，达到了所有实验中的最佳结果。warmup 阶段使模型在训练初期避免因较大的初始梯度而破坏预训练权重，cosine 衰减则使训练后期能够以更小的步长进行精细搜索，有助于找到更优的局部极小点。恒定学习率下的预训练实验在第 14 个 epoch 达到最优，而加入学习率衰减后在第 15 个 epoch 达到最优，说明衰减策略使模型能够在更长的时间内持续受益于预训练特征。
+
+\textbf{（3）预训练权重加载的局限性。}虽然仅加载了 85 个同名参数（跳过了 175 个参数），但准确率已有显著提升。这说明模型结构与官方 checkpoint 的参数命名存在一定差异，部分卷积层或 BN 层的参数命名未能完全匹配。如果进一步调整模型实现以严格对齐官方 MobileNetV2 的参数命名规范，有望加载更多预训练参数并获得更优的初始化效果。
+
+\textbf{（4）对比改进实验的启示。}将预训练权重实验（68.46\%）与加强数据增强实验（50.77\%）对比，可以看出：对于当前的小样本垃圾分类任务，改进模型初始化的收益远大于简单增加数据增强强度。这一发现为后续改进方向提供了明确的优先级指导。
+
+
+% ========== 第 6 章 ==========
+\chapter{总结与展望}
+
+\section{实验总结}
+
+本课程设计以手写数字识别与垃圾分类为主线，完成了从 LeNet5 + MNIST 入门到 MobileNetV2 + 26 类垃圾分类微调的完整实验流程，主要工作与结论如下：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{环境搭建}：成功搭建了 Windows + Docker Desktop + WSL2 + MindSpore GPU 的容器化深度学习训练环境，实现了在 Windows 主机上通过 Docker 容器调用 NVIDIA GeForce RTX 4060 Laptop GPU 进行模型训练，避免了在 Windows 原生环境中手动配置 CUDA 和 MindSpore 的繁琐流程。
+    \item \textbf{模型实现}：参考 LeNet5、MobileNetV2 和 LoRA 的公开设计思想，基于 MindSpore 框架重新组织并实现了完整的网络结构和训练框架，包括数据加载、模型定义、三种微调策略（冻结、全量、LoRA）、训练评估、日志记录和曲线绘制模块。
+    \item \textbf{基础实验对比}：在 26 类垃圾分类数据集上，采用官方 train/test 划分，系统地对比了三种微调策略。全量微调取得最高验证准确率 51.92\%，LoRA 微调以较少的可训练参数和显存取得 40.38\%，冻结微调仅 17.31\%。从可训练参数量、显存占用、训练时间、过拟合程度等多个角度验证了各策略的优劣。
+    \item \textbf{模型改进实验}：完成了加强数据增强的改进实验，准确率为 50.77\%，略低于默认增强的 51.92\%。结果表明，在当前小样本条件下，单纯增加增强强度并未带来收益，模型改进需要结合数据特点合理选择增强策略。
+    \item \textbf{拓展实验}：引入官方 MobileNetV2 ImageNet 预训练权重后，准确率提升至 61.15\%；进一步加入 warmup + cosine 学习率衰减后，准确率达到 68.46\%，为所有实验中的最佳结果。该实验证明了高质量预训练初始化和学习率调度对小样本分类任务的显著提升效果，也与加强数据增强实验（50.77\%）形成对比——改进初始化的收益远大于简单增加增强强度。
+\end{enumerate}
+
+\section{存在不足}
+
+本实验存在以下不足之处，需要在后续工作中改进：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{预训练权重参数匹配不完整}：拓展实验中仅按名称匹配加载了 85 个预训练参数（跳过了 175 个），说明自实现的 MobileNetV2 与官方 checkpoint 的参数命名存在一定差异。如果能进一步对齐模型结构与官方实现，加载更多预训练参数，准确率有望继续提升。
+    \item \textbf{预训练权重策略未覆盖所有微调模式}：拓展实验仅在 full 模式下使用了预训练权重。如果对 LoRA 和冻结微调也加载预训练权重，其初始特征提取能力将大幅提升，三种策略的验证准确率均有望显著提高。
+    \item \textbf{数据集规模有限}：垃圾分类数据集训练集仅 2593 张图片（26 类，每类约 100 张），属于典型的小样本场景。在该数据规模下训练 26 分类的深度学习模型，过拟合风险极高。基础实验中全量微调训练准确率接近 1.0 而验证准确率仅 51.92\% 的现象就是直接体现。
+    \item \textbf{类别间相似度高}：部分类别在视觉上具有高度相似性（如 Glass Bottle 与 Glassware、Paper 与 Newspaper、Orange Peel 与 Banana Peel），26 类的细粒度分类本身比 10 类手写数字识别困难得多。仅靠约 100 张训练样本区分如此多的相似类别，对任何模型都是严峻挑战。
+    \item \textbf{训练轮数有限}：受限于实验时间，仅训练 20 个 epoch。LoRA 微调的验证准确率在第 14 个 epoch 才达到最优，预训练 + 学习率衰减实验在第 15 个 epoch 达到最优，更多 epoch 配合学习率衰减策略可能会取得更好的结果。
+    \item \textbf{模型规模限制}：MobileNetV2 作为轻量级网络，其表示能力本身有限。对于 26 类细粒度垃圾分类，可能需要更深更强的 backbone（如 ResNet50、EfficientNet）才能提取足够的判别特征。
+    \item \textbf{缺乏超参数调优}：实验中仅使用了固定的学习率、权重衰减和 LoRA 参数设置，未进行系统的超参数搜索。学习率、batch size、LoRA rank 和 alpha 等超参数对最终结果有显著影响。
+\end{enumerate}
+
+\section{后续改进方向}
+
+基于以上不足，后续可从以下方向进行改进：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{对齐官方模型结构与 checkpoint 参数命名}：参考官方 MobileNetV2 实现，调整自实现模型的参数命名规范，使 name-only 策略能够加载更多预训练参数，进一步提升初始化质量。
+    \item \textbf{使用更强的预训练模型}：将 backbone 替换为 ResNet50、EfficientNet-B3 或 ConvNeXt 等在 ImageNet 上表现更强的网络，并加载其官方预训练权重，观察不同 backbone 对分类准确率的影响。
+    \item \textbf{增加训练数据}：通过数据增强（CutOut、MixUp、CutMix、RandAugment 等）、外部数据收集或数据合成等方式扩充训练集规模。亦可尝试半监督学习或自监督预训练来充分利用有限的标注数据。
+    \item \textbf{系统化超参数搜索}：使用网格搜索或贝叶斯优化对学习率、权重衰减、batch size、LoRA rank 和 alpha 等关键超参数进行调优，特别针对预训练权重场景优化学习率衰减参数。
+    \item \textbf{延长训练并优化学习率调度}：将训练轮数增加至 50--100 个 epoch，引入基于验证损失的早停机制，进一步对比不同学习率衰减策略（cosine、step、exponential 等）的效果。
+    \item \textbf{将预训练权重扩展到更多微调策略}：在 LoRA 微调和冻结微调中也加载 ImageNet 预训练权重，重新评估三种策略在高质量初始化下的表现差异。
+    \item \textbf{引入更多评估手段}：使用混淆矩阵分析易混类别，针对性地调整增强策略或设计专门的难例挖掘方案。
+    \item \textbf{细化数据增强策略}：基于改进实验结果，针对不同类别的视觉特点设计差异化的增强方案，避免对颜色敏感类别施加过强的颜色扰动。
+\end{enumerate}
+
+
+% ============================================================================
+% BACKMATTER — 参考文献与附录
+% ============================================================================
+
+\backmatter
+
+% ---------- 参考文献 ----------
+% 若集成到 TongjiThesis，请使用模板的参考文献环境
+% 以下提供 GB/T 7714 格式的 bib 条目建议
+
+\chapter*{参考文献}
+\addcontentsline{toc}{chapter}{参考文献}
+
+\begin{description}[itemsep=4pt,parsep=2pt]
+
+\item[{[1]}]
+LeCun Y, Bottou L, Bengio Y, et al. Gradient-based learning applied to document recognition[J]. Proceedings of the IEEE, 1998, 86(11): 2278--2324.
+
+\item[{[2]}]
+Sandler M, Howard A, Zhu M, et al. MobileNetV2: Inverted residuals and linear bottlenecks[C]//Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 2018: 4510--4520.
+
+\item[{[3]}]
+Hu E J, Shen Y, Wallis P, et al. LoRA: Low-Rank Adaptation of large language models[C]//International Conference on Learning Representations (ICLR), 2022.
+
+\item[{[4]}]
+Huawei Technologies Co., Ltd. MindSpore: An AI framework for ascending devices[EB/OL]. (2020-03-28). \url{https://www.mindspore.cn}.
+
+\item[{[5]}]
+NVIDIA Corporation. CUDA on WSL user guide[EB/OL]. (2024). \url{https://docs.nvidia.com/cuda/wsl-user-guide/index.html}.
+
+\item[{[6]}]
+Docker Inc. Docker Desktop: WSL 2 backend[EB/OL]. (2024). \url{https://docs.docker.com/desktop/wsl/}.
+
+\item[{[7]}]
+Howard A G, Zhu M, Chen B, et al. MobileNets: Efficient convolutional neural networks for mobile vision applications[J]. arXiv preprint, 2017, arXiv:1704.04861.
+
+\item[{[8]}]
+He K, Zhang X, Ren S, et al. Deep residual learning for image recognition[C]//Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 2016: 770--778.
+
+\item[{[9]}]
+Tan M, Le Q. EfficientNet: Rethinking model scaling for convolutional neural networks[C]//International Conference on Machine Learning (ICML), 2019: 6105--6114.
+
+\item[{[10]}]
+Yosinski J, Clune J, Bengio Y, et al. How transferable are features in deep neural networks?[C]//Advances in Neural Information Processing Systems (NeurIPS), 2014: 3320--3328.
+
+\item[{[11]}]
+Huawei Technologies Co., Ltd. MindSpore 安装常见问题[EB/OL]. \url{https://www.mindspore.cn/docs/en/stable/faq/installation.html}.
+
+\item[{[12]}]
+Valerio S, Gregorio G. CNN for garbage image classification: Datasets, preprocessing, and model comparison[J]. IEEE Access, 2022, 10: 32680--32693.
+
+\end{description}
+
+% ---------- 附录 ----------
+
+\appendix
+% TongjiThesis 中使用 \begin{appendix}...\end{appendix}
+
+\chapter{关键运行命令}
+
+\section*{A.1 Docker 环境命令}
+
+\begin{verbatim}
+# GPU 验证
+docker run --rm --gpus all nvidia/cuda:12.2.0-base-ubuntu22.04 nvidia-smi
+
+# 构建镜像
+docker compose build
+
+# MindSpore 可用性验证
+docker compose run --rm mindspore-gpu python -c \
+  "import mindspore; mindspore.run_check()"
+
+# 查看数据集统计
+docker compose run --rm mindspore-gpu python -c \
+  "from src.dataset import print_dataset_summary; \
+   print_dataset_summary('data/garbage_official')"
+\end{verbatim}
+
+\section*{A.2 训练命令}
+
+\begin{verbatim}
+# 冻结微调
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode freeze \
+  --epochs 20 --batch_size 16
+
+# 全量微调（基线）
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --epochs 20 --batch_size 16 --lr 1e-4
+
+# LoRA 微调
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode lora \
+  --epochs 20 --batch_size 16 --lr 1e-3
+
+# 全量微调（加强数据增强改进实验）
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --epochs 20 --batch_size 16 --lr 1e-4 --strong_aug
+
+# 下载官方预训练权重
+docker compose run --rm mindspore-gpu python scripts/download_pretrained.py \
+  --source mindvision_imagenet --out checkpoints/pretrained_mobilenetv2.ckpt
+
+# 官方预训练权重 + 常量学习率
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --run_name full_pretrained_name --epochs 20 --batch_size 16 \
+  --lr 1e-4 --pretrained checkpoints/pretrained_mobilenetv2.ckpt \
+  --pretrained_strategy name
+
+# 官方预训练权重 + warmup + cosine 学习率衰减
+docker compose run --rm mindspore-gpu python src/train.py \
+  --data_dir data/garbage_official --mode full \
+  --run_name full_pretrained_name_cosine --epochs 20 --batch_size 16 \
+  --lr 1e-4 --lr_schedule cosine --min_lr 1e-6 --warmup_epochs 2 \
+  --pretrained checkpoints/pretrained_mobilenetv2.ckpt \
+  --pretrained_strategy name
+\end{verbatim}
+
+\section*{A.3 评估与可视化命令}
+
+\begin{verbatim}
+# 模型评估
+docker compose run --rm mindspore-gpu python src/eval.py \
+  --data_dir data/garbage_official \
+  --ckpt checkpoints/best_full.ckpt --mode full --batch_size 16
+
+# 绘制训练曲线
+docker compose run --rm mindspore-gpu python src/plot_curves.py \
+  --log logs/train_full.csv
+
+# 一次运行三种微调
+docker compose run --rm mindspore-gpu python src/finetune.py \
+  --data_dir data/garbage_official --epochs 20 --batch_size 16
+\end{verbatim}
+
+\chapter{部分核心代码说明}
+
+\section*{B.1 LoRA 低秩卷积适配器}
+
+LoRA 的核心是在冻结的 $1 \times 1$ 卷积旁路插入两个可训练的低秩卷积，前向计算公式为：
+\[
+\text{output} = \text{base}(x) + \text{lora\_b}(\text{lora\_a}(x)) \cdot \frac{\alpha}{r}
+\]
+
+其中 $\text{lora\_a} \in \mathbb{R}^{r \times C_{\text{in}}}$ 将输入通道数压缩至秩 $r$，$\text{lora\_b} \in \mathbb{R}^{C_{\text{out}} \times r}$ 将低维特征映射回输出通道数。初始化时 $\text{lora\_b}$ 为全零，保证训练开始时 LoRA 分支输出为零，不破坏原始模型的预测。
+
+\section*{B.2 微调模式设置}
+
+三种微调模式的参数管理策略通过 \texttt{set\_finetune\_mode()} 实现：冻结微调只保留 classifier 参数的梯度；全量微调不限制任何参数；LoRA 微调只保留 LoRA 相关参数（名称包含 \texttt{"lora\_"}）和 classifier 参数（名称包含 \texttt{"classifier"}）的梯度。
+
+\section*{B.3 数据加载流程}
+
+数据加载采用 MindSpore GeneratorDataset，通过自定义 \texttt{ImageList} 类逐张读取图片，按官方 train/test 目录结构加载数据，并使用 MindSpore vision transforms 管道实现预处理操作。
+
+\section*{B.4 训练日志格式}
+
+每轮训练结束后，将 epoch 编号、训练损失、训练准确率、验证准确率、epoch 耗时和 GPU 显存等信息以 CSV 格式追加到日志文件。日志字段包括：\texttt{epoch}, \texttt{mode}, \texttt{train\_loss}, \texttt{train\_acc}, \texttt{val\_acc}, \texttt{epoch\_seconds}, \texttt{gpu\_memory\_mb}, \texttt{trainable\_params}。
+
+\end{document}

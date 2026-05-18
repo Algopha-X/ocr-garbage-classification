@@ -1,0 +1,42 @@
+\chapter{总结与展望}\label{chap:conclusion}
+
+\section{实验总结}
+
+本课程设计围绕手写数字识别与 26 类垃圾分类两个图像分类任务，完成了从 LeNet5 + MNIST 入门到 MobileNetV2 多策略微调的完整实验流程，主要工作与结论如下：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{环境搭建}：成功搭建了 Windows + Docker Desktop + WSL2 + MindSpore GPU 的容器化深度学习训练环境，实现了在 Windows 主机上通过 Docker 容器调用 NVIDIA GeForce RTX 4060 Laptop GPU 进行模型训练。
+    \item \textbf{LeNet5 必做实验}：完成了 LeNet5 在 MNIST 上的训练（98.70\%），并将其预训练权重迁移到 26 类垃圾分类数据集。冻结微调仅 16.92\%，全量微调 67.31\%，验证了跨任务迁移学习中底层特征适配的重要性，达到了课程要求的 LeNet5 跨任务迁移基础实验目标。
+    \item \textbf{自实现 MobileNetV2 模型与训练框架}：参考 MobileNetV2 和 LoRA 的公开设计思想，基于 MindSpore 重新组织并实现了完整的 MobileNetV2-1.0 网络结构（2,291,290 参数），以及数据加载、三种微调策略（冻结、全量、LoRA）、训练评估、日志记录和曲线绘制模块，构成了可复用的完整实验框架。
+    \item \textbf{自实现模型参数策略对比}：在随机初始化条件下，全量微调 51.92\%，LoRA 微调 40.38\%，冻结微调仅 17.31\%。在无预训练条件下，更多可训练参数意味着更强的任务适应能力，LoRA 以 4.7\% 的可训练参数量取得全量 77.8\% 的准确率水平。
+    \item \textbf{自实现模型改进消融}：强化数据增强从 51.92\% 降至 50.77\%，未带来收益，说明增强方案需结合数据特点而非简单叠加强度。部分 name-only 预训练权重（85 参数）将准确率提升至 61.15\%；加入 cosine 衰减后进一步达 68.46\%（+7.31 pp），验证了初始化和学习率调度各自的作用。
+    \item \textbf{MindCV 官方 MobileNetV2-1.0 完整预训练拓展实验}：四组对比实验表明：冻结微调 87.31\%，常量学习率全量微调因预训练特征被破坏、训练不稳定，验证准确率仅 8.08\%，cosine 衰减全量微调达 \textbf{91.15\%}（最佳结果），LoRA 微调以 80,922 可训练参数取得 89.62\%。完整预训练权重（loaded=260）配合合理的学习率调度显著提升了小样本分类任务的效果上限。MindCV 0.75 版本的四组实验现象与 1.0 高度一致，作为补充验证支持了上述结论趋势。
+\end{enumerate}
+
+\section{存在不足}
+
+本实验存在以下不足之处：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{数据集规模有限}：训练集仅 2593 张（每类约 100 张），验证集每类仅约 10 张，评估结果存在一定波动。在该数据规模下训练 26 分类模型，过拟合风险极高，部分实验（如全量 constant）验证准确率标准差难以准确估计。
+    \item \textbf{类别间视觉相似度高}：Glass Bottle 与 Glassware、Orange Peel 与 Banana Peel 等类别在视觉上高度相似，仅靠约 100 张训练样本区分这些细粒度差异具有挑战性。
+    \item \textbf{自实现模型与官方 checkpoint 命名不一致}：自实现 MobileNetV2 与官方 checkpoint 的参数命名存在差异，仅匹配了 85 个同名参数，迁移效果受限。
+    \item \textbf{模型版本差异的横向比较问题}：自实现 MobileNetV2-1.0 与 MindCV MobileNetV2-1.0 虽然参数量相同（2,291,290），但实现细节（层命名、模块组织方式）仍不同，不宜直接等同；0.75 版本参数量（1.42M）与 1.0 版本（2.29M）不同，两组结果不作为严格同模型横向比较。
+    \item \textbf{LoRA 超参数与插入位置未充分搜索}：LoRA 仅添加在 backbone 后部 12 个 $1\times1$ 卷积层，rank=4、alpha=8 为固定值，不同配置可能影响最终效果。
+    \item \textbf{训练轮数与超参数搜索有限}：不同实验采用 5、20 或 24 epoch 设置，未进行系统化的学习率、batch size、权重衰减、LoRA rank/alpha 搜索。更多 epoch 配合学习率衰减和早停机制可能带来进一步提升。
+    \item \textbf{未比较更多 backbone}：仅使用了 LeNet5 和 MobileNetV2，未对比 ResNet、EfficientNet 等在 ImageNet 上表现更强的预训练模型。
+\end{enumerate}
+
+\section{后续改进方向}
+
+基于以上不足，后续可从以下方向进行改进：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{扩展与平衡数据集}：通过额外数据收集或数据合成扩充训练和验证集，降低评估结果波动，提升统计可靠性。
+    \item \textbf{对齐自实现模型参数命名}：调整自实现 MobileNetV2 的参数命名以匹配官方 checkpoint，使 name-only 策略能加载更多预训练参数。
+    \item \textbf{系统化超参数搜索}：对学习率、权重衰减、batch size、LoRA rank/alpha 及 LoRA 插入位置等进行网格搜索或贝叶斯优化。
+    \item \textbf{延长训练并引入早停}：将训练轮数增加至 50--100 epoch，结合验证损失早停机制，进一步验证各策略的收敛上限。
+    \item \textbf{使用更多预训练模型}：对比 ResNet50\cite{resnet}、EfficientNet\cite{efficientnet} 等不同 backbone 在相同任务上的表现。
+    \item \textbf{细化评估手段}：引入混淆矩阵分析易混类别对，针对性地设计增强策略或难例挖掘方案。
+    \item \textbf{探索 LoRA 变体}：尝试在更多层插入 LoRA 分支、调整 rank 和 alpha，或使用 AdaLoRA、DoRA 等改进版本。
+\end{enumerate}

@@ -1,0 +1,84 @@
+\chapter{关键运行命令}\label{app:commands}
+
+以下命令均在容器内执行，容器启动方式为 \texttt{docker compose run --rm mindspore-gpu bash}。
+
+\section{LeNet5 MNIST 预训练与垃圾分类迁移}
+
+{\footnotesize
+\begin{lstlisting}[language=bash,numbers=none,basicstyle=\footnotesize\ttfamily]
+# LeNet5 MNIST 预训练 (5 epoch)
+python src/train_mnist_lenet.py --epochs 5 --batch_size 64 --lr 1e-3
+
+# LeNet5 垃圾分类全量微调 (24 epoch)
+python src/train_lenet_garbage.py \
+  --data_dir data/garbage_official \
+  --pretrained checkpoints/lenet_mnist.ckpt \
+  --mode full --epochs 24 --batch_size 32 --lr 1e-3
+\end{lstlisting}}
+
+\section{自实现 MobileNetV2 微调命令（约 20 epoch）}
+
+{\footnotesize
+\begin{lstlisting}[language=bash,numbers=none,basicstyle=\footnotesize\ttfamily]
+python src/train.py --data_dir data/garbage_official \
+  --mode freeze --epochs 20 --batch_size 16
+
+python src/train.py --data_dir data/garbage_official \
+  --mode full --epochs 20 --batch_size 16 --lr 1e-4
+
+python src/train.py --data_dir data/garbage_official \
+  --mode lora --epochs 20 --batch_size 16 --lr 1e-3
+\end{lstlisting}}
+
+\section{MindCV 官方 MobileNetV2 微调命令（24 epoch）}
+
+{\footnotesize
+\begin{lstlisting}[language=bash,numbers=none,basicstyle=\footnotesize\ttfamily]
+# 1.0 full + cosine (最佳 91.15%)
+python src/train_official_mobilenet.py \
+  --data_dir data/garbage_official \
+  --model_name mobilenet_v2_100_224 \
+  --checkpoint_path checkpoints/mindcv_mobilenet_v2_100.ckpt \
+  --mode full --epochs 24 --batch_size 16 --lr 1e-4 \
+  --lr_schedule cosine --min_lr 1e-6 --warmup_epochs 2
+
+# 1.0 LoRA (最佳 89.62%)
+python src/train_official_mobilenet.py \
+  --data_dir data/garbage_official \
+  --model_name mobilenet_v2_100_224 \
+  --checkpoint_path checkpoints/mindcv_mobilenet_v2_100.ckpt \
+  --mode lora --epochs 24 --batch_size 16 --lr 1e-3 \
+  --lora_rank 4 --lora_alpha 8 --lora_max_layers 12
+
+# 0.75 full + cosine (最佳 90.77%)
+python src/train_official_mobilenet.py \
+  --data_dir data/garbage_official \
+  --model_name mobilenet_v2_075_224 \
+  --checkpoint_path checkpoints/mindcv_mobilenet_v2_075.ckpt \
+  --mode full --epochs 24 --batch_size 16 --lr 1e-4 \
+  --lr_schedule cosine --min_lr 1e-6 --warmup_epochs 2
+\end{lstlisting}}
+
+\chapter{补充实验：MindCV MobileNetV2-0.75 结果}
+
+\label{app:075}
+\section{实验结果表}
+
+如\cref{tab:mindcv075_compare} 所示。0.75 版本（1.42M 参数）与 1.0 版本（2.29M 参数）实验现象一致，但因模型宽度不同，不作为严格控制变量比较。
+
+\begin{table}[!htb]
+  \centering
+  \caption{MindCV MobileNetV2-0.75 补充实验结果}
+  \label{tab:mindcv075_compare}
+  \small
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{微调策略} & \textbf{可训练} & \textbf{显存 (MB)} & \textbf{时间 (s)} & \textbf{准确率} \\
+    \midrule
+    freeze       & 33,306   & 3367 & 378.74 & 83.85\% \\
+    full constant& 1,415,370& 4453 & 553.01 & 17.31\% \\
+    full cosine  & 1,415,370& 4453 & 576.85 & 90.77\% \\
+    LoRA         & 70,298   & 3429 & 395.93 & 87.69\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}

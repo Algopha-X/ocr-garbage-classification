@@ -1,0 +1,56 @@
+\chapter{相关理论与模型方法}\label{chap:theory}
+
+\section{LeNet5 与 MNIST 手写数字识别}
+
+LeNet5 是 Yann LeCun 等人在 1998 年提出的经典卷积神经网络\cite{lenet1998}，是最早成功应用于手写数字识别的 CNN 之一。其结构包括两个卷积层、两个池化层和三个全连接层，输入为 $32 \times 32$ 的单通道灰度图像，输出为 10 个类别的概率分布。尽管以今天的标准来看 LeNet5 结构简单、参数较少，但它完整地体现了卷积神经网络的核心组件——卷积提取局部特征、池化降低空间分辨率、全连接实现分类——这一范式至今仍是大多数 CNN 的设计基础。
+
+MNIST 数据集包含 60,000 张训练图片和 10,000 张测试图片，每张为 $28 \times 28$ 的手写数字灰度图，涵盖 0--9 共 10 个数字类别。由于数据集规模适中、类别语义清晰、预处理简单，MNIST 被视为深度学习图像分类的``Hello World''级入门任务。
+
+在本课程设计中，LeNet5 + MNIST 作为入门环节，帮助理解以下关键概念：\textbf{卷积}（局部连接与权值共享）、\textbf{池化}（降维与不变性）、\textbf{全连接}（全局特征融合）、\textbf{前向传播与反向传播}（梯度计算与参数更新）以及 \textbf{训练/验证/测试} 的流程。在此基础上，再将分类任务从 10 类灰度手写数字扩展到 26 类 RGB 彩色垃圾图片，模型从轻量的 LeNet5 替换为更强大的 MobileNetV2，实现从入门到进阶的过渡。
+
+\section{MobileNetV2 网络结构}
+
+MobileNetV2 是 Google 在 2018 年提出的高效卷积神经网络架构\cite{mobilenetv2}，其核心创新点包括：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{深度可分离卷积（Depthwise Separable Convolution）}：将标准卷积分解为深度卷积（depthwise conv）和逐点卷积（pointwise conv，即 $1 \times 1$ 卷积），显著降低参数量和计算量；
+    \item \textbf{线性瓶颈（Linear Bottleneck）}：在低维空间使用线性激活（即不使用 ReLU），减少非线性激活带来的信息损失；
+    \item \textbf{倒残差结构（Inverted Residual）}：先通过 $1 \times 1$ 卷积扩张通道数（expansion），再进行深度卷积，最后通过 $1 \times 1$ 卷积压缩通道数（projection），与标准残差块``先压缩、后扩张''的顺序相反。
+\end{enumerate}
+
+MobileNetV2 的主要结构由一系列倒残差模块堆叠而成，每层的配置由扩展比、输出通道数、重复次数和步长决定。网络的最后使用全局平均池化将特征图压缩为向量，再接一个 Dropout + Dense 层作为分类头。这一结构在保持较高分类精度的同时，具有极低的参数量和计算成本，非常适合在消费级 GPU 上进行迁移学习实验。
+
+本实验参考了 MobileNetV2 的公开设计思想，基于 MindSpore 框架重新组织并实现了 ConvBNReLU、InvertedResidual、MobileNetV2 等核心模块，并预留了 LoRA 接口以支持低秩微调实验。分类头采用``全局平均池化 + Dropout(p=0.2) + Dense(1280, 26)''的经典设计。此外，拓展实验中引入了 MindCV 模型库提供的官方 MobileNetV2（\texttt{mobilenet\_v2\_075\_224}，0.75 宽度倍率版本），以配合完整匹配的官方 ImageNet 预训练 checkpoint 进行迁移学习实验。
+
+\section{迁移学习与 Fine-Tune}
+
+迁移学习是深度学习领域的重要范式，其核心思想是将在一个任务（源域）上学到的知识迁移到另一个相关但不同的任务（目标域）中\cite{yosinski2014}。在计算机视觉中，最常见的迁移学习方式是使用在 ImageNet（超过 1400 万张图片、1000 个类别）上预训练的卷积神经网络作为特征提取器，然后在新任务的数据集上进行微调。
+
+Fine-Tune 通常包含以下几种策略：
+
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{冻结微调（Freeze Fine-Tune）}：冻结预训练 backbone 的所有参数，仅训练新添加的分类头。这种方法可训练参数量极少，训练速度快，适合数据量小且与预训练数据较为相似的目标任务。在本实验中该策略准确率最低；
+    \item \textbf{全量微调（Full Fine-Tune）}：所有层均参与反向传播和参数更新。这种方法学习能力最强，可以让 backbone 充分适应新任务的数据分布，但训练时间和显存占用较大，在小数据集上需要注意过拟合。在本实验中该策略准确率最高；
+    \item \textbf{部分微调（Partial Fine-Tune）}：只解冻 backbone 的最后若干层，在冻结微调和全量微调之间寻求平衡。
+\end{enumerate}
+
+本实验中，冻结微调只训练分类头中的 Dropout 和 Dense 层，可训练参数仅为 33,306 个；全量微调则让 MobileNetV2 的 features 和 classifier 全部参与训练，可训练参数为 2,291,290 个。
+
+\section{LoRA 微调方法}
+
+低秩适应（Low-Rank Adaptation, LoRA）最初由 Hu 等人在 2021 年提出\cite{lora2022}，用于大型语言模型的参数高效微调。其核心思想是：冻结预训练模型的原始权重，在需要微调的线性层旁路插入低秩可训练矩阵，以较小的参数量学习任务特定的偏移量。
+
+对于原始的前向计算 $h = W x$，LoRA 将其修改为：
+\begin{equation}
+    h = W x + B A x \cdot \frac{\alpha}{r}
+\end{equation}
+其中 $W \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$ 是冻结的原始权重，$A \in \mathbb{R}^{r \times d_{\text{in}}}$ 和 $B \in \mathbb{R}^{d_{\text{out}} \times r}$ 是可训练的低秩矩阵，$r \ll \min(d_{\text{in}}, d_{\text{out}})$ 是秩（rank），$\alpha$ 是缩放系数。初始化时 $A$ 采用随机初始化（如 He 初始化），$B$ 初始化为全零，确保训练开始时 LoRA 分支输出为零，不影响原始模型的预测。
+
+LoRA 方法的关键优势在于：
+\begin{enumerate}[label=(\arabic*)]
+    \item \textbf{参数效率高}：可训练参数量远小于全量微调，通常只需训练千分之一到百分之一的参数；
+    \item \textbf{推理无额外开销}：训练完成后可以将 LoRA 分支的权重合并到原始权重中（$W' = W + B A \cdot \alpha/r$），推理时计算量与原始模型一致；
+    \item \textbf{多任务切换便捷}：可以为不同任务训练不同的 LoRA 权重，共享同一个 backbone，快速切换。
+\end{enumerate}
+
+本实验将 LoRA 的思想应用于 MobileNetV2 的 $1 \times 1$ 逐点卷积层。在这些卷积层旁边插入由两个 $1 \times 1$ 卷积组成的低秩分支（LoRAConv2d），参数设置为 $r = 4$，$\alpha = 8.0$。倒残差模块中的深度卷积（depthwise conv）不添加 LoRA 分支，分类头未冻结并正常接受训练。这一策略下，可训练参数为 107,418 个，其中大部分来自分类头的 Dense 层。
