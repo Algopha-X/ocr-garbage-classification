@@ -8,9 +8,9 @@ except ImportError:
     ops = None
 
 try:
-    from src.lora import LoRAConv2d
+    from src.lora import LoRAConv2d, LoRADenseFromBase
 except ImportError:
-    from lora import LoRAConv2d
+    from lora import LoRAConv2d, LoRADenseFromBase
 
 
 def _make_divisible(v, divisor=8):
@@ -181,25 +181,47 @@ class SmallCNN(nn.Cell if nn else object):
 
 
 class LeNet5(nn.Cell if nn else object):
-    def __init__(self, num_classes=10):
+    """LeNet5 backbone used as the main line for MNIST pretraining and garbage fine-tuning."""
+
+    def __init__(
+        self,
+        num_classes=10,
+        dropout: float = 0.0,
+        use_lora: bool = False,
+        lora_rank: int = 4,
+        lora_alpha: float = 8.0,
+    ):
         super().__init__()
-        self.net = nn.SequentialCell([
-            nn.Conv2d(1, 6, kernel_size=5, pad_mode="valid"),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            nn.Conv2d(6, 16, kernel_size=5, pad_mode="valid"),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            nn.Flatten(),
-            nn.Dense(16 * 5 * 5, 120),
-            nn.ReLU(),
-            nn.Dense(120, 84),
-            nn.ReLU(),
-            nn.Dense(84, num_classes),
-        ])
+        if nn is None:
+            raise ImportError("MindSpore is required to build models.")
+
+        self.conv1 = nn.Conv2d(1, 6, kernel_size=5, pad_mode="valid")
+        self.conv2 = nn.Conv2d(6, 16, kernel_size=5, pad_mode="valid")
+        self.relu = nn.ReLU()
+        self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
+        self.flatten = nn.Flatten()
+        fc1 = nn.Dense(16 * 5 * 5, 120)
+        fc2 = nn.Dense(120, 84)
+        if use_lora:
+            fc1 = LoRADenseFromBase(fc1, rank=lora_rank, alpha=lora_alpha, name_prefix="fc1")
+            fc2 = LoRADenseFromBase(fc2, rank=lora_rank, alpha=lora_alpha, name_prefix="fc2")
+        self.fc1 = fc1
+        self.fc2 = fc2
+        self.fc3 = nn.Dense(84, num_classes)
+        self.dropout = nn.Dropout(p=dropout) if dropout > 0 else None
+        self.use_lora = use_lora
 
     def construct(self, x):
-        return self.net(x)
+        x = self.pool(self.relu(self.conv1(x)))
+        x = self.pool(self.relu(self.conv2(x)))
+        x = self.flatten(x)
+        x = self.relu(self.fc1(x))
+        if self.dropout is not None:
+            x = self.dropout(x)
+        x = self.relu(self.fc2(x))
+        if self.dropout is not None:
+            x = self.dropout(x)
+        return self.fc3(x)
 
 
 def build_model(
@@ -222,5 +244,11 @@ def build_model(
     if name == "smallcnn":
         return SmallCNN(num_classes=num_classes, dropout=dropout)
     if name == "lenet5":
-        return LeNet5(num_classes=num_classes)
+        return LeNet5(
+            num_classes=num_classes,
+            dropout=dropout,
+            use_lora=use_lora,
+            lora_rank=lora_rank,
+            lora_alpha=lora_alpha,
+        )
     raise ValueError(f"Unsupported model: {model_name}")

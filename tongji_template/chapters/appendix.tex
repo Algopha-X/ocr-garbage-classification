@@ -1,84 +1,93 @@
 \chapter{关键运行命令}\label{app:commands}
 
-以下命令均在容器内执行，容器启动方式为 \texttt{docker compose run --rm mindspore-gpu bash}。
+\section{一键运行 LeNet5 实验}
 
-\section{LeNet5 MNIST 预训练与垃圾分类迁移}
+在项目根目录下运行：
 
-{\footnotesize
-\begin{lstlisting}[language=bash,numbers=none,basicstyle=\footnotesize\ttfamily]
-# LeNet5 MNIST 预训练 (5 epoch)
-python src/train_mnist_lenet.py --epochs 5 --batch_size 64 --lr 1e-3
+\begin{lstlisting}[language=bash,numbers=none]
+powershell -ExecutionPolicy Bypass -File scripts/run_lenet_experiments.ps1
+\end{lstlisting}
 
-# LeNet5 垃圾分类全量微调 (24 epoch)
-python src/train_lenet_garbage.py \
+该脚本依次运行 MNIST 预训练、垃圾分类从零训练、冻结微调、全量微调、LoRA 微调和强数据增强改进实验，并绘制所有训练曲线。
+
+\section{分步命令}
+
+\begin{lstlisting}[language=bash,numbers=none]
+# MNIST 预训练
+docker compose run --rm mindspore-gpu python src/train_mnist_lenet.py \
+  --run_name lenet_mnist --epochs 5 --batch_size 64 \
+  --image_size 32 --lr 1e-3
+
+# 垃圾分类从零训练
+docker compose run --rm mindspore-gpu python src/train_lenet_garbage.py \
+  --data_dir data/garbage_official --mode scratch \
+  --run_name lenet_garbage_scratch --epochs 24 \
+  --batch_size 32 --image_size 32 --lr 1e-3 --weight_decay 1e-4
+
+# 冻结微调
+docker compose run --rm mindspore-gpu python src/train_lenet_garbage.py \
   --data_dir data/garbage_official \
   --pretrained checkpoints/lenet_mnist.ckpt \
-  --mode full --epochs 24 --batch_size 32 --lr 1e-3
-\end{lstlisting}}
+  --mode freeze --run_name lenet_garbage_freeze \
+  --epochs 24 --batch_size 32 --image_size 32 \
+  --lr 1e-3 --weight_decay 1e-4
 
-\section{自实现 MobileNetV2 微调命令（约 20 epoch）}
+# 全量微调
+docker compose run --rm mindspore-gpu python src/train_lenet_garbage.py \
+  --data_dir data/garbage_official \
+  --pretrained checkpoints/lenet_mnist.ckpt \
+  --mode full --run_name lenet_garbage_full \
+  --epochs 24 --batch_size 32 --image_size 32 \
+  --lr 1e-3 --weight_decay 1e-4
 
-{\footnotesize
-\begin{lstlisting}[language=bash,numbers=none,basicstyle=\footnotesize\ttfamily]
-python src/train.py --data_dir data/garbage_official \
-  --mode freeze --epochs 20 --batch_size 16
+# LoRA 微调
+docker compose run --rm mindspore-gpu python src/train_lenet_garbage.py \
+  --data_dir data/garbage_official \
+  --pretrained checkpoints/lenet_mnist.ckpt \
+  --mode lora --run_name lenet_garbage_lora \
+  --epochs 24 --batch_size 32 --image_size 32 \
+  --lr 1e-3 --weight_decay 1e-4 --lora_rank 4 --lora_alpha 8
 
-python src/train.py --data_dir data/garbage_official \
-  --mode full --epochs 20 --batch_size 16 --lr 1e-4
+# 强数据增强改进实验
+docker compose run --rm mindspore-gpu python src/train_lenet_garbage.py \
+  --data_dir data/garbage_official \
+  --pretrained checkpoints/lenet_mnist.ckpt \
+  --mode full --run_name lenet_garbage_full_aug \
+  --epochs 24 --batch_size 32 --image_size 32 \
+  --lr 1e-3 --weight_decay 1e-4 --strong_aug
+\end{lstlisting}
 
-python src/train.py --data_dir data/garbage_official \
-  --mode lora --epochs 20 --batch_size 16 --lr 1e-3
-\end{lstlisting}}
+\section{评估与曲线绘制}
 
-\section{MindCV 官方 MobileNetV2 微调命令（24 epoch）}
+\begin{lstlisting}[language=bash,numbers=none]
+docker compose run --rm mindspore-gpu python src/eval_lenet.py \
+  --data_dir data/garbage_official \
+  --ckpt checkpoints/best_lenet_garbage_full.ckpt \
+  --num_classes 26 --out results/eval_lenet_garbage_full.json
 
-{\footnotesize
-\begin{lstlisting}[language=bash,numbers=none,basicstyle=\footnotesize\ttfamily]
-# 1.0 full + cosine (最佳 91.15%)
-python src/train_official_mobilenet.py \
+docker compose run --rm mindspore-gpu python src/plot_curves.py \
+  --log logs/train_lenet_garbage_full.csv \
+  --out results/curve_lenet_garbage_full.png
+\end{lstlisting}
+
+\chapter{MobileNetV2 进阶对照命令示例}
+
+正文第 \ref{chap:experiment} 章已经给出 MobileNetV2 进阶对照实验的核心结果。这里列出对应运行命令，便于复现。
+
+\begin{lstlisting}[language=bash,numbers=none]
+# MindCV MobileNetV2-1.0 full + cosine
+docker compose run --rm mindspore-gpu python src/train_official_mobilenet.py \
   --data_dir data/garbage_official \
   --model_name mobilenet_v2_100_224 \
   --checkpoint_path checkpoints/mindcv_mobilenet_v2_100.ckpt \
   --mode full --epochs 24 --batch_size 16 --lr 1e-4 \
   --lr_schedule cosine --min_lr 1e-6 --warmup_epochs 2
 
-# 1.0 LoRA (最佳 89.62%)
-python src/train_official_mobilenet.py \
+# MindCV MobileNetV2-1.0 LoRA
+docker compose run --rm mindspore-gpu python src/train_official_mobilenet.py \
   --data_dir data/garbage_official \
   --model_name mobilenet_v2_100_224 \
   --checkpoint_path checkpoints/mindcv_mobilenet_v2_100.ckpt \
   --mode lora --epochs 24 --batch_size 16 --lr 1e-3 \
   --lora_rank 4 --lora_alpha 8 --lora_max_layers 12
-
-# 0.75 full + cosine (最佳 90.77%)
-python src/train_official_mobilenet.py \
-  --data_dir data/garbage_official \
-  --model_name mobilenet_v2_075_224 \
-  --checkpoint_path checkpoints/mindcv_mobilenet_v2_075.ckpt \
-  --mode full --epochs 24 --batch_size 16 --lr 1e-4 \
-  --lr_schedule cosine --min_lr 1e-6 --warmup_epochs 2
-\end{lstlisting}}
-
-\chapter{补充实验：MindCV MobileNetV2-0.75 结果}
-
-\label{app:075}
-\section{实验结果表}
-
-如\cref{tab:mindcv075_compare} 所示。0.75 版本（1.42M 参数）与 1.0 版本（2.29M 参数）实验现象一致，但因模型宽度不同，不作为严格控制变量比较。
-
-\begin{table}[!htb]
-  \centering
-  \caption{MindCV MobileNetV2-0.75 补充实验结果}
-  \label{tab:mindcv075_compare}
-  \small
-  \begin{tabular}{@{}lcccc@{}}
-    \toprule
-    \textbf{微调策略} & \textbf{可训练} & \textbf{显存 (MB)} & \textbf{时间 (s)} & \textbf{准确率} \\
-    \midrule
-    freeze       & 33,306   & 3367 & 378.74 & 83.85\% \\
-    full constant& 1,415,370& 4453 & 553.01 & 17.31\% \\
-    full cosine  & 1,415,370& 4453 & 576.85 & 90.77\% \\
-    LoRA         & 70,298   & 3429 & 395.93 & 87.69\% \\
-    \bottomrule
-  \end{tabular}
-\end{table}
+\end{lstlisting}

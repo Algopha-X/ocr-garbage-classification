@@ -1,15 +1,54 @@
 \chapter{实验环境与数据集}\label{chap:env}
 
-\section{Docker + WSL2 + MindSpore GPU 环境}
+\section{实验环境}
 
-本实验采用 WSL2 + Docker Desktop 链路实现 Windows 下的 GPU 调用，环境链路为：安装支持 WSL2 CUDA 的 NVIDIA 驱动 $\to$ 配置 WSL2 作为 Docker Desktop 后端 $\to$ 启用 GPU 支持 $\to$ 拉取 MindSpore GPU Docker 镜像。实验所用 GPU 为 NVIDIA GeForce RTX 4060 Laptop GPU（显存约 8 GB，Ada Lovelace 架构，支持 CUDA 12.x）。
+实验使用 MindSpore 深度学习框架，项目提供 Docker 配置，推荐在 Windows + Docker Desktop + WSL2 + NVIDIA GPU 环境下运行。容器通过 \texttt{docker compose} 管理，工作目录挂载到容器内的 \texttt{/workspace}，训练生成的 checkpoint、CSV 日志、JSON 摘要和 PNG 曲线会同步保存在本地项目目录。
 
-使用 MindSpore 官方 GPU 镜像（华为云 SWR 仓库或 Docker Hub），以 docker-compose 管理容器配置（启用 GPU 访问、挂载项目目录、设置共享内存 8 GB、环境变量 \texttt{DEVICE\_TARGET: GPU}）。启动容器后通过 \texttt{nvidia-smi} 验证 GPU 可见性，通过 \texttt{mindspore.run\_check()} 验证 MindSpore GPU 可用性。详细命令见附录。
+核心环境验证命令如下：
 
-\section{垃圾分类数据集介绍}
+\begin{lstlisting}[language=bash,numbers=none]
+docker compose build
+docker compose run --rm mindspore-gpu python -c "import mindspore; mindspore.run_check()"
+\end{lstlisting}
 
-本实验使用的垃圾分类数据集包含 26 个类别，涵盖常见生活垃圾和可回收物品：Banana Peel、Basketball、Battery、Broom、Cans、Cardboard、Ceramic Bowl、Dirty Cloth、Disposable Chopsticks、Eggshell、Fluorescent lamp、Glass Bottle、Glassware、Hats、Lighter、Metalware、Newspaper、Old Mirror、Orange Peel、Paint bucket、Paper、Plastic Bottle、Seashell、Tablet capsules、Toothbrush、Vegetable Leaf。数据按 ImageFolder 格式分目录存放，采用官方 train/test 划分，训练集 2593 张，测试/验证集 260 张，各类别大致均匀分布（每类约 100 张训练样本）。
+如果需要确认 Docker 能够访问 GPU，可使用 NVIDIA CUDA 基础镜像运行 \texttt{nvidia-smi}：
 
-\section{数据预处理}
+\begin{lstlisting}[language=bash,numbers=none]
+docker run --rm --gpus all nvidia/cuda:12.2.0-base-ubuntu22.04 nvidia-smi
+\end{lstlisting}
 
-数据预处理流程包括：将所有图片缩放至 $224 \times 224$ 像素；使用 ImageNet 均值 $(0.485, 0.456, 0.406)$ 和标准差 $(0.229, 0.224, 0.225)$ 归一化；训练集以 0.5 概率进行随机水平翻转作为基本增强；将图像从 HWC 转换为 CHW 格式以适配 MindSpore。改进实验中额外启用了加强增强（\texttt{--strong\_aug}）：颜色扰动（亮度 $\pm 0.25$、对比度 $\pm 0.25$、饱和度 $\pm 0.2$）和随机旋转（$\pm 12^\circ$）。
+\section{MNIST 数据集}
+
+MNIST 数据集包含 60000 张训练图片和 10000 张测试图片，类别为数字 0 到 9。原始图片为 $28\times28$ 单通道灰度图。为了适配 LeNet5 经典输入尺寸，实验将其 resize 到 $32\times32$，再使用 MNIST 均值 0.1307 和标准差 0.3081 归一化。
+
+\section{垃圾分类数据集}
+
+垃圾分类数据集包含 26 类生活垃圾图片，采用官方 train/test 划分。当前项目中训练集 2593 张，测试/验证集 260 张。类别包括 Banana Peel、Basketball、Battery、Broom、Cans、Cardboard、Ceramic Bowl、Dirty Cloth、Disposable Chopsticks、Eggshell、Fluorescent lamp、Glass Bottle、Glassware、Hats、Lighter、Metalware、Newspaper、Old Mirror、Orange Peel、Paint bucket、Paper、Plastic Bottle、Seashell、Tablet capsules、Toothbrush、Vegetable Leaf。
+
+数据目录结构如下：
+
+\begin{lstlisting}[language=bash,numbers=none]
+data/garbage_official/
++-- train/
+|   +-- Banana Peel/
+|   +-- Basketball/
+|   +-- ...
++-- test/
+    +-- Banana Peel/
+    +-- Basketball/
+    +-- ...
+\end{lstlisting}
+
+\section{垃圾图片适配 LeNet5}
+
+LeNet5 原始设计面向 $32\times32$ 单通道图像，而垃圾分类数据是 RGB 彩色真实图片。为了加载 MNIST 预训练权重并保持输入形式一致，本文采用如下预处理：
+
+\begin{enumerate}[label=(\arabic*)]
+  \item 使用 PIL 读取图片并转换为灰度图；
+  \item 将图片 resize 到 $32\times32$；
+  \item 将像素缩放到 $[0,1]$；
+  \item 使用 MNIST 均值和标准差归一化；
+  \item 将图像从 HWC 格式转换为 MindSpore 常用的 CHW 格式。
+\end{enumerate}
+
+该流程使垃圾分类图片能够直接输入 LeNet5，但也带来三个局限：灰度化会丢失颜色信息；$32\times32$ 输入会损失真实物体细节；LeNet5 模型容量较小，对 26 类真实场景分类的表达能力有限。

@@ -6,7 +6,9 @@ data/
 checkpoints/
 logs/*.csv
 logs/*.json
+logs/
 results/
+tmp/
 tongji_template/*.pdf
 tongji_template/*.aux
 tongji_template/*.bbl
@@ -22,3 +24,15 @@ tongji_template/*.toc
 tongji_template/*.xdv
 tongji_template/.git/
 *.pdf
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.run.xml
+*.synctex*
+*.toc
+*.xdv

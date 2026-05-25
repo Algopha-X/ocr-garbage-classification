@@ -23,16 +23,20 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Fine-tune MNIST-pretrained LeNet5 on garbage classification")
+    parser = argparse.ArgumentParser(description="Train and fine-tune LeNet5 on 26-class garbage classification")
     parser.add_argument("--data_dir", default="data/garbage_official")
-    parser.add_argument("--pretrained", default="checkpoints/lenet_mnist.ckpt")
-    parser.add_argument("--mode", default="freeze", choices=["freeze", "full"])
+    parser.add_argument("--pretrained", default="")
+    parser.add_argument("--mode", default="freeze", choices=["scratch", "freeze", "full", "lora"])
     parser.add_argument("--run_name", default="")
     parser.add_argument("--epochs", type=int, default=24)
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--image_size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight_decay", type=float, default=1e-4)
+    parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument("--strong_aug", action="store_true")
+    parser.add_argument("--lora_rank", type=int, default=4)
+    parser.add_argument("--lora_alpha", type=float, default=8.0)
     parser.add_argument("--val_ratio", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num_workers", type=int, default=2)
@@ -66,20 +70,26 @@ def collect_samples(data_dir: str, val_ratio: float, seed: int):
     return train_samples, val_samples, class_names, stats
 
 
-def create_gray_dataset(samples, split: str, image_size: int, batch_size: int, num_workers: int):
+def create_gray_dataset(samples, split: str, image_size: int, batch_size: int, num_workers: int, stronger_aug: bool = False):
     dataset = ds.GeneratorDataset(
         GrayImageList(samples),
         column_names=["image", "label"],
         shuffle=(split == "train"),
         num_parallel_workers=num_workers,
     )
+    image_ops = [vision.Resize((image_size, image_size))]
+    if split == "train" and stronger_aug:
+        image_ops.extend([
+            vision.RandomRotation(12),
+            vision.RandomHorizontalFlip(prob=0.5),
+        ])
+    image_ops.extend([
+        vision.Rescale(1.0 / 255.0, 0.0),
+        vision.Normalize(mean=(0.1307,), std=(0.3081,)),
+        vision.HWC2CHW(),
+    ])
     dataset = dataset.map(
-        operations=[
-            vision.Resize((image_size, image_size)),
-            vision.Rescale(1.0 / 255.0, 0.0),
-            vision.Normalize(mean=(0.1307,), std=(0.3081,)),
-            vision.HWC2CHW(),
-        ],
+        operations=image_ops,
         input_columns=["image"],
         num_parallel_workers=num_workers,
     )
@@ -97,16 +107,41 @@ def load_lenet_pretrained(network, ckpt_path: str):
         return {"loaded": 0, "skipped": 0, "not_loaded": 0, "checkpoint_path": ""}
     raw_params = load_checkpoint(ckpt_path)
     target_shapes = {param.name: tuple(param.shape) for param in network.get_parameters()}
+    alias_map = {
+        "conv1.weight": ["net.0.weight"],
+        "conv1.bias": ["net.0.bias"],
+        "conv2.weight": ["net.3.weight"],
+        "conv2.bias": ["net.3.bias"],
+        "fc1.weight": ["net.7.weight", "fc1.base.weight"],
+        "fc1.bias": ["net.7.bias", "fc1.base.bias"],
+        "fc2.weight": ["net.9.weight", "fc2.base.weight"],
+        "fc2.bias": ["net.9.bias", "fc2.base.bias"],
+        "fc3.weight": ["net.11.weight"],
+        "fc3.bias": ["net.11.bias"],
+        "fc1.base.weight": ["fc1.weight", "net.7.weight"],
+        "fc1.base.bias": ["fc1.bias", "net.7.bias"],
+        "fc2.base.weight": ["fc2.weight", "net.9.weight"],
+        "fc2.base.bias": ["fc2.bias", "net.9.bias"],
+    }
     mapped = {}
+    used_sources = set()
     skipped = 0
-    for name, tensor in raw_params.items():
-        if name not in target_shapes:
-            skipped += 1
+    for target_name, target_shape in target_shapes.items():
+        candidates = [target_name] + alias_map.get(target_name, [])
+        chosen = None
+        for source_name in candidates:
+            if source_name in used_sources or source_name not in raw_params:
+                continue
+            tensor = raw_params[source_name]
+            if tuple(tensor.shape) == target_shape:
+                chosen = (source_name, tensor)
+                break
+        if chosen is None:
             continue
-        if tuple(tensor.shape) != target_shapes[name]:
-            skipped += 1
-            continue
-        mapped[name] = tensor
+        source_name, tensor = chosen
+        mapped[target_name] = tensor
+        used_sources.add(source_name)
+    skipped = len(raw_params) - len(used_sources)
 
     not_loaded = load_param_into_net(network, mapped, strict_load=False)
     report = {
@@ -122,13 +157,22 @@ def load_lenet_pretrained(network, ckpt_path: str):
 def set_lenet_finetune_mode(network, mode: str):
     for param in network.get_parameters():
         param.requires_grad = True
-    if mode == "full":
+    if mode in {"scratch", "full"}:
         return
-    params = list(network.get_parameters())
-    for param in params:
-        param.requires_grad = False
-    for param in params[-2:]:
-        param.requires_grad = True
+    if mode == "freeze":
+        for param in network.get_parameters():
+            param.requires_grad = param.name.startswith("fc3.")
+        return
+    if mode == "lora":
+        for param in network.get_parameters():
+            name = param.name.lower()
+            param.requires_grad = ("lora_" in name) or name.startswith("fc3.")
+        return
+    raise ValueError(f"Unsupported LeNet5 fine-tune mode: {mode}")
+
+
+def trainable_parameter_names(network):
+    return [param.name for param in network.get_parameters() if param.requires_grad]
 
 
 def train_one_epoch(network, dataset, loss_fn, optimizer):
@@ -182,22 +226,48 @@ def main():
     ensure_dir(args.results_dir)
 
     train_samples, val_samples, class_names, stats = collect_samples(args.data_dir, args.val_ratio, args.seed)
-    train_ds = create_gray_dataset(train_samples, "train", args.image_size, args.batch_size, args.num_workers)
+    train_ds = create_gray_dataset(
+        train_samples,
+        "train",
+        args.image_size,
+        args.batch_size,
+        args.num_workers,
+        stronger_aug=args.strong_aug,
+    )
     val_ds = create_gray_dataset(val_samples, "val", args.image_size, args.batch_size, args.num_workers)
     write_class_index(class_names, str(Path(args.results_dir) / "class_index.json"))
 
-    network = LeNet5(num_classes=len(class_names))
-    pretrained_report = load_lenet_pretrained(network, args.pretrained)
+    use_lora = args.mode == "lora"
+    network = LeNet5(
+        num_classes=len(class_names),
+        dropout=args.dropout,
+        use_lora=use_lora,
+        lora_rank=args.lora_rank,
+        lora_alpha=args.lora_alpha,
+    )
+    pretrained_path = args.pretrained.strip()
+    if args.mode in {"freeze", "full", "lora"} and not pretrained_path:
+        pretrained_path = str(Path(args.ckpt_dir) / "lenet_mnist.ckpt")
+    pretrained_report = load_lenet_pretrained(network, pretrained_path) if args.mode != "scratch" else {
+        "loaded": 0,
+        "skipped": 0,
+        "not_loaded": 0,
+        "checkpoint_path": "",
+    }
     set_lenet_finetune_mode(network, args.mode)
     params = parameter_report(network)
+    trainable_names = trainable_parameter_names(network)
     print(f"Dataset: {len(class_names)} classes, train={len(train_samples)}, val={len(val_samples)}")
     print(f"Samples per class: {stats}")
     print(f"Parameters: {params}")
+    print(f"Trainable parameters: {trainable_names}")
 
     loss_fn = nn.SoftmaxCrossEntropyWithLogits(sparse=True, reduction="mean")
     optimizer = nn.Adam(network.trainable_params(), learning_rate=args.lr, weight_decay=args.weight_decay)
 
     log_path = str(Path(args.log_dir) / f"train_{run_tag}.csv")
+    if Path(log_path).exists():
+        Path(log_path).unlink()
     best_acc = -1.0
     best_path = str(Path(args.ckpt_dir) / f"best_{run_tag}.ckpt")
     start_time = time.perf_counter()
@@ -216,6 +286,8 @@ def main():
             "epoch_seconds": round(time.perf_counter() - epoch_start, 2),
             "gpu_memory_mb": gpu_memory_mb(),
             "trainable_params": params["trainable"],
+            "strong_aug": int(args.strong_aug),
+            "dropout": args.dropout,
         }
         append_csv(log_path, row)
         print(row)
@@ -228,8 +300,24 @@ def main():
         "mode": args.mode,
         "run_name": run_tag,
         "model": "lenet5",
-        "pretrained": args.pretrained,
+        "pretrained": pretrained_path,
         "pretrained_report": pretrained_report,
+        "input_adapter": "RGB images are converted to grayscale, resized to 32x32, rescaled to [0,1], normalized by MNIST mean/std, and converted from HWC to CHW.",
+        "frozen_strategy": {
+            "scratch": "no pretrained checkpoint; all LeNet5 parameters are trainable",
+            "freeze": "load MNIST pretrained weights; freeze conv1, conv2, fc1 and fc2; train fc3 only",
+            "full": "load MNIST pretrained weights; train all layers",
+            "lora": "load MNIST pretrained weights; freeze original backbone; train fc1/fc2 LoRA parameters and fc3",
+        }[args.mode],
+        "lora": {
+            "enabled": use_lora,
+            "layers": ["fc1", "fc2"] if use_lora else [],
+            "rank": args.lora_rank if use_lora else 0,
+            "alpha": args.lora_alpha if use_lora else 0,
+        },
+        "dropout": args.dropout,
+        "strong_aug": args.strong_aug,
+        "trainable_parameter_names": trainable_names,
         "classes": class_names,
         "train_samples": len(train_samples),
         "val_samples": len(val_samples),

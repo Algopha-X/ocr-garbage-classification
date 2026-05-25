@@ -1,91 +1,65 @@
-\chapter{系统设计与代码实现}\label{chap:design}
+\chapter{代码实现与算法流程}\label{chap:design}
 
-\section{项目目录结构}
+\section{项目模块}
 
-项目采用模块化设计，将数据加载、模型定义、训练逻辑、评估、工具函数等功能分离到独立文件中，便于维护和扩展。项目目录结构如下：
-
-\begin{lstlisting}[numbers=none]
-.
-├── Dockerfile                # Docker 镜像定义
-├── docker-compose.yml        # Docker Compose 容器编排
-├── requirements.txt          # Python 依赖
-├── data/garbage_official/    # 垃圾分类数据集(官方划分)
-├── checkpoints/              # 训练保存的 checkpoint 文件
-├── logs/                     # 训练日志 (CSV 格式)
-├── results/                  # 实验结果 (JSON、PNG 等)
-├── reports/                  # 课程设计报告
-└── src/
-    ├── dataset.py            # 数据加载与预处理
-    ├── model.py              # 模型定义
-    ├── lora.py               # LoRA 模块实现
-    ├── train.py              # 训练主脚本
-    ├── eval.py               # 模型评估脚本
-    ├── finetune.py           # 批量微调实验脚本
-    ├── plot_curves.py        # 训练曲线绘制
-    └── utils.py              # 工具函数
-\end{lstlisting}
-
-\section{数据加载模块}
-
-数据加载模块（\texttt{src/dataset.py}）负责扫描数据集目录、按官方 train/test 划分加载训练/验证集、应用预处理与数据增强，并以 MindSpore GeneratorDataset 的形式输出。
-
-核心流程为：
-\begin{enumerate}[label=(\arabic*)]
-    \item \texttt{scan\_image\_folder()} 递归扫描指定目录下的所有图片文件，自动发现类别文件夹并建立类别名到索引的映射；
-    \item 读取官方 train/test 目录结构，分别加载训练集和测试/验证集样本；
-    \item \texttt{\_vision\_ops()} 构建图像预处理操作链：Resize $\to$ 可选增强（RandomColorAdjust, RandomRotation, RandomHorizontalFlip）$\to$ Rescale $\to$ Normalize $\to$ HWC2CHW；
-    \item \texttt{create\_dataset()} 组装 GeneratorDataset，应用预处理 map 操作和批处理 batch 操作，返回 MindSpore 数据集对象以及类别信息。
-\end{enumerate}
-
-\section{模型定义模块}
-
-模型定义模块（\texttt{src/model.py}）包含以下网络结构：
-
-\begin{enumerate}[label=(\arabic*)]
-    \item \textbf{LeNet5}：用于 MNIST 手写数字识别的经典卷积网络，包含 2 个卷积层 + 3 个全连接层，输入为单通道 $28 \times 28$ 灰度图；
-    \item \textbf{MobileNetV2}：主实验模型，由 ConvBNReLU、InvertedResidual 和全局平均池化分类头组成，支持 width multiplier、dropout 调节以及可选的 LoRA 注入；
-    \item \textbf{SmallCNN}：备用轻量模型，由 4 个步长为 2 的 ConvBNReLU 模块堆叠，用于快速验证和对比；
-    \item \textbf{ConvBNReLU}：基础卷积模块，封装了 Conv2d + BatchNorm2d + ReLU6，在特定条件下可替换为 LoRAConv2d；
-    \item \textbf{InvertedResidual}：MobileNetV2 的倒残差模块，包含可选的 expansion 层、depthwise 层和 projection 层，支持 LoRA 注入。
-\end{enumerate}
-
-模型构建通过统一的 \texttt{build\_model()} 工厂函数实现，根据模型名称、类别数、LoRA 配置等参数返回对应的网络实例。
-
-本项目参考 LeNet5、MobileNetV2、Fine-Tune 和 LoRA 等公开方法的思想，在 MindSpore 的 nn.Cell 基础上重新实现了模型结构、数据处理流程和训练评估代码，没有直接复制开源项目代码。
-
-\section{LoRA 模块实现}
-
-LoRA 模块（\texttt{src/lora.py}）实现了用于 $1 \times 1$ 卷积的低秩适配器 LoRAConv2d，以及用于全连接层的 LoRADense（备用）。
-
-LoRAConv2d 的核心设计如下：
-\begin{enumerate}[label=(\arabic*)]
-    \item 保留原始 $1 \times 1$ 卷积 \texttt{self.base}，冻结其权重（\texttt{requires\_grad = False}）；
-    \item 新增两个可训练的 $1 \times 1$ 卷积 \texttt{self.lora\_a}（in\_channels $\to$ rank）和 \texttt{self.lora\_b}（rank $\to$ out\_channels）；
-    \item 前向计算时输出为 \texttt{base(x) + lora\_b(lora\_a(x)) * scale}，其中 \texttt{scale = alpha / rank}；
-    \item \texttt{lora\_a} 使用 He 均匀初始化，\texttt{lora\_b} 使用全零初始化，保证训练开始时 LoRA 分支不影响原始输出。
-\end{enumerate}
-
-\section{训练与评估模块}
-
-训练脚本（\texttt{src/train.py}）支持以下命令行参数的灵活配置：
+基础实验与对照实验代码主要由以下文件组成：
 
 \begin{itemize}
-    \item \texttt{--mode}：微调模式（freeze / full / lora）；
-    \item \texttt{--model}：模型选择（mobilenetv2 / smallcnn）；
-    \item \texttt{--epochs}：训练轮数（默认 20）；
-    \item \texttt{--batch\_size}：批次大小（默认 32，实验中常用 16）；
-    \item \texttt{--lr}：学习率（冻结微调和 LoRA 默认 $1 \times 10^{-3}$，全量微调默认 $1 \times 10^{-4}$）；
-    \item \texttt{--weight\_decay}：权重衰减（默认 $1 \times 10^{-4}$）；
-    \item \texttt{--lora\_rank / --lora\_alpha}：LoRA 超参数；
-    \item \texttt{--strong\_aug}：是否启用加强数据增强；
-    \item \texttt{--data\_dir}：数据集路径；
-    \item \texttt{--pretrained}：可选的预训练 checkpoint 路径。
+  \item \texttt{src/model.py}：定义 LeNet5、MobileNetV2 和 SmallCNN。LeNet5 使用具名层，并支持 Dropout 和 FC 层 LoRA；
+  \item \texttt{src/lora.py}：定义 LoRAConv2d、LoRADense 和 LoRADenseFromBase；
+  \item \texttt{src/train\_mnist\_lenet.py}：在 MNIST 上从零训练 LeNet5 并保存预训练权重；
+  \item \texttt{src/train\_lenet\_garbage.py}：完成垃圾分类从零训练、冻结微调、全量微调、LoRA 微调和增强实验；
+  \item \texttt{src/eval\_lenet.py}：加载 LeNet5 checkpoint 并在垃圾分类验证集上评估；
+  \item \texttt{src/plot\_curves.py}：读取 CSV 训练日志并绘制损失和准确率曲线；
+  \item \texttt{src/utils.py}：提供随机种子、显存统计、CSV/JSON 写入和参数统计工具；
+  \item \texttt{scripts/run\_lenet\_experiments.ps1}：一键运行全部 LeNet5 实验。
 \end{itemize}
 
-训练使用 softmax 交叉熵损失函数和 Adam 优化器。每个 epoch 完成后记录训练损失、训练准确率、验证准确率、epoch 耗时和 GPU 显存占用等指标，以 CSV 格式追加到日志文件中。验证准确率最高的 checkpoint 被保存为 \texttt{best\_\{mode\}.ckpt}。
+\section{LeNet5 实现}
 
-评估脚本（\texttt{src/eval.py}）加载指定 checkpoint 并在验证集上计算 top-1 准确率。批量微调脚本（\texttt{src/finetune.py}）在一次执行中依次运行三种微调模式，便于进行系统化对比实验。
+为了精确控制层冻结、参数统计和 LoRA 插入，本文将 LeNet5 写成具名层结构：
 
-\section{日志、曲线和 Checkpoint 保存}
+\begin{lstlisting}[language=Python,numbers=none]
+self.conv1 = nn.Conv2d(1, 6, kernel_size=5, pad_mode="valid")
+self.conv2 = nn.Conv2d(6, 16, kernel_size=5, pad_mode="valid")
+self.fc1 = nn.Dense(16 * 5 * 5, 120)
+self.fc2 = nn.Dense(120, 84)
+self.fc3 = nn.Dense(84, num_classes)
+\end{lstlisting}
 
-训练过程中的关键指标以 CSV 格式保存到 \texttt{logs/train\_\{mode\}.csv}，每行记录一个 epoch 的数据。训练结束后，汇总信息以 JSON 格式保存到 \texttt{results/summary\_\{mode\}.json}，包括最优验证准确率、总训练时间、参数统计等。曲线绘制脚本（\texttt{src/plot\_curves.py}）读取 CSV 日志文件，使用 matplotlib 绘制训练损失曲线和训练/验证准确率对比曲线，以 PNG 格式保存到 \texttt{results/} 目录。各实验的训练曲线详见\cref{chap:experiment}。
+当 \texttt{use\_lora=True} 时，\texttt{fc1} 和 \texttt{fc2} 会被 LoRADenseFromBase 包装。原始 Dense 权重作为冻结主分支，LoRA 分支作为可训练低秩更新。
+
+\section{训练模式控制}
+
+垃圾分类脚本通过 \texttt{--mode} 参数控制训练策略：
+
+\begin{lstlisting}[language=bash,numbers=none]
+--mode scratch  # 不加载 MNIST 权重，全部参数训练
+--mode freeze   # 加载 MNIST 权重，只训练 fc3
+--mode full     # 加载 MNIST 权重，全部参数训练
+--mode lora     # 加载 MNIST 权重，训练 fc1/fc2 LoRA 和 fc3
+\end{lstlisting}
+
+冻结策略由参数名控制。冻结微调中仅 \texttt{fc3.weight} 和 \texttt{fc3.bias} 的 \texttt{requires\_grad=True}。LoRA 微调中，名称包含 \texttt{lora\_} 的参数以及 \texttt{fc3} 参数参与训练。
+
+\section{训练日志与结果保存}
+
+每个 epoch 结束后，脚本会向 CSV 写入以下字段：epoch、训练损失、训练准确率、验证准确率、epoch 用时、GPU 显存、可训练参数量、是否启用强增强和 Dropout 值。训练结束后，JSON summary 保存最优准确率、总训练时间、参数量、冻结策略、LoRA 配置和 best checkpoint 路径。
+
+训练曲线由 \texttt{src/plot\_curves.py} 绘制，包括训练损失曲线以及训练/验证准确率曲线。所有曲线保存为 PNG，便于在报告中引用。
+
+\section{一键实验流程}
+
+一键脚本 \texttt{scripts/run\_lenet\_experiments.ps1} 的算法流程如下：
+
+\begin{enumerate}[label=(\arabic*)]
+  \item 训练 LeNet5 + MNIST，保存 \texttt{checkpoints/lenet\_mnist.ckpt}；
+  \item 绘制 MNIST 训练曲线；
+  \item 在垃圾分类上从零训练 LeNet5；
+  \item 加载 MNIST 权重，进行冻结微调；
+  \item 加载 MNIST 权重，进行全量微调；
+  \item 加载 MNIST 权重，进行 LoRA 微调；
+  \item 在全量微调基础上启用强数据增强，完成模型改进实验；
+  \item 为五组垃圾分类实验分别绘制训练曲线；
+  \item 输出所有 JSON summary，便于填入报告表格。
+\end{enumerate}

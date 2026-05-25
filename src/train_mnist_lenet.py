@@ -45,6 +45,7 @@ def parse_args():
     parser.add_argument("--image_size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight_decay", type=float, default=0.0)
+    parser.add_argument("--dropout", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num_workers", type=int, default=2)
     parser.add_argument("--device_target", default="GPU")
@@ -182,12 +183,14 @@ def main():
 
     train_ds, train_count = create_mnist_dataset(args.data_dir, "train", args.image_size, args.batch_size, args.num_workers)
     test_ds, test_count = create_mnist_dataset(args.data_dir, "test", args.image_size, args.batch_size, args.num_workers)
-    network = LeNet5(num_classes=10)
+    network = LeNet5(num_classes=10, dropout=args.dropout)
     params = parameter_report(network)
     loss_fn = nn.SoftmaxCrossEntropyWithLogits(sparse=True, reduction="mean")
     optimizer = nn.Adam(network.trainable_params(), learning_rate=args.lr, weight_decay=args.weight_decay)
 
     log_path = str(Path(args.log_dir) / f"train_{args.run_name}.csv")
+    if Path(log_path).exists():
+        Path(log_path).unlink()
     best_acc = -1.0
     best_path = str(Path(args.ckpt_dir) / "lenet_mnist.ckpt")
     start_time = time.perf_counter()
@@ -198,12 +201,15 @@ def main():
         test_metrics = evaluate(network, test_ds)
         row = {
             "epoch": epoch,
+            "mode": "scratch",
+            "run_name": args.run_name,
             "train_loss": round(train_metrics["loss"], 6),
             "train_acc": round(train_metrics["acc"], 6),
             "val_acc": round(test_metrics["acc"], 6),
             "epoch_seconds": round(time.perf_counter() - epoch_start, 2),
             "gpu_memory_mb": gpu_memory_mb(),
             "trainable_params": params["trainable"],
+            "dropout": args.dropout,
         }
         append_csv(log_path, row)
         print(row)
@@ -221,6 +227,7 @@ def main():
         "best_val_acc": best_acc,
         "total_seconds": round(time.perf_counter() - start_time, 2),
         "parameters": params,
+        "dropout": args.dropout,
         "best_ckpt": best_path,
     }
     save_json(str(Path(args.results_dir) / f"summary_{args.run_name}.json"), summary)

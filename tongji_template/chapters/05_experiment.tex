@@ -1,334 +1,246 @@
-\chapter{实验设计与结果分析}\label{chap:experiment}
+\chapter{实验结果与分析}\label{chap:experiment}
 
 \section{实验设置}
 
-本实验涉及三种模型来源：（1）自实现的 LeNet5，用于 MNIST 预训练和垃圾分类迁移实验；（2）基于 MindSpore 自实现的 MobileNetV2-1.0（宽度倍率 1.0，总参数量 2,291,290），用于参数更新策略对比、部分预训练迁移和改进消融；（3）通过 MindCV 模型库引入的官方 MobileNetV2（\texttt{mobilenet\_v2\_100\_224} 和 \texttt{mobilenet\_v2\_075\_224}），用于完整匹配预训练权重的迁移学习与微调实验。
+所有 LeNet5 垃圾分类实验均采用官方 train/test 划分，训练集 2593 张，验证集 260 张。输入图片统一转灰度并 resize 到 $32\times32$。优化器使用 Adam，垃圾分类实验统一训练 24 个 epoch，batch size 为 32，学习率为 $1\times10^{-3}$，权重衰减为 $1\times10^{-4}$。LoRA 实验设置 rank 为 4，alpha 为 8。
 
-通用实验设置参数如\cref{tab:exp_setup} 所示（部分参数在具体实验中可能调整，将在各节说明）。
+\section{MNIST 预训练结果}
 
-\begin{table}[!htb]
-  \centering
-  \caption{通用实验设置}
-  \label{tab:exp_setup}
-  \begin{tabular}{@{}ll@{}}
-    \toprule
-    \textbf{参数} & \textbf{设置} \\
-    \midrule
-    输入尺寸       & MobileNetV2: $224\times224$; LeNet5: $32\times32$（灰度）\\
-    类别数         & 26（垃圾分类）\\
-    训练轮数       & 见各实验小节（5$\sim$24 epoch 不等）\\
-    批次大小       & 16 \\
-    优化器         & Adam \\
-    损失函数       & Softmax Cross Entropy \\
-    权重衰减       & $1 \times 10^{-4}$ \\
-    数据集划分     & 官方 train/test（训练集 2593，验证集 260） \\
-    随机种子       & 42 \\
-    GPU            & NVIDIA GeForce RTX 4060 Laptop (8 GB) \\
-    MindSpore 模式 & GRAPH \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\section{LeNet5 + MNIST 预训练与垃圾分类迁移实验}
-
-\subsection{实验流程}
-
-本实验是课程指定的基础必做实验，流程如下：（1）在 MNIST 数据集上训练 LeNet5（5 epoch），保存 checkpoint \texttt{checkpoints/lenet\_mnist.ckpt}；（2）将垃圾分类图像转为灰度图并 resize 至 $32\times32$；（3）加载 MNIST 预训练权重中形状匹配的卷积层和全连接层参数，跳过原 10 类分类层，替换为 26 类分类头；（4）分别进行冻结微调和全量微调（各 24 epoch）。分类头学习率设为 $1 \times 10^{-3}$，全量微调学习率设为 $1 \times 10^{-4}$。
-
-\subsection{实验结果}
-
-LeNet5 迁移实验结果如\cref{tab:lenet_results} 所示。
+LeNet5 在 MNIST 上训练 5 个 epoch，结果如\cref{tab:mnist_result} 所示。测试准确率达到 98.60\%，说明模型实现和训练流程正确，生成的 \texttt{checkpoints/lenet\_mnist.ckpt} 可作为后续垃圾分类微调的初始化。
 
 \begin{table}[!htb]
   \centering
-  \caption{LeNet5 MNIST 预训练与垃圾分类迁移实验结果}
-  \label{tab:lenet_results}
-  \small
-  \begin{tabular}{@{}lcccccc@{}}
+  \caption{LeNet5 在 MNIST 上的预训练结果}
+  \label{tab:mnist_result}
+  \begin{tabular}{@{}lrrrrr@{}}
     \toprule
-    \textbf{实验} & \textbf{总参数} & \textbf{可训练} & \textbf{训练时间 (s)} & \textbf{显存 (MB)} & \textbf{准确率} \\
+    \textbf{实验} & \textbf{训练样本} & \textbf{测试样本} & \textbf{可训练参数} & \textbf{时间} & \textbf{准确率} \\
     \midrule
-    LeNet5 + MNIST（预训练来源）& 61,684 & 61,684 & 241.68 & — & 98.70\% \\
-    LeNet5 垃圾分类 freeze & 63,044 & 2,210 & 402.08 & 3341 & 16.92\% \\
-    LeNet5 垃圾分类 full   & 63,044 & 63,044& 369.03 & 3429 & 67.31\% \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\subsection{分析}
-
-冻结微调 16.92\% 说明 MNIST 与垃圾分类图像的视觉分布差异大，仅训练分类头难以适应新任务。全量微调 67.31\% 说明底层特征也需重新适配。LeNet5 参数量仅 6 万，适合作为课程基础迁移实验来说明跨任务微调原理，但表达能力弱于 MobileNetV2。
-
-\begin{figure}[!htb]
-  \centering
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/curve_lenet_garbage_freeze.png}
-    \caption{冻结微调}
-    \label{fig:lenet_freeze}
-  \end{subfigure}
-  \hfill
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/curve_lenet_garbage_full.png}
-    \caption{全量微调}
-    \label{fig:lenet_full}
-  \end{subfigure}
-  \caption{LeNet5 在垃圾分类迁移任务中的冻结微调与全量微调训练曲线}
-  \label{fig:lenet_curves}
-\end{figure}
-
-如\cref{fig:lenet_curves} 所示，冻结微调曲线提升有限，说明 MNIST 的低层灰度数字特征难以直接迁移到垃圾图像；全量微调验证准确率明显上升，说明跨任务差异较大时需要重新适配底层卷积特征。
-
-\section{自实现 MobileNetV2-1.0 随机初始化基础实验}
-
-以下三组实验基于自实现的 MobileNetV2-1.0，未使用任何预训练权重，从随机初始化开始训练，核心目的是在统一模型上对比三种参数更新策略的差异。
-
-\textbf{冻结微调。}features 完全冻结，仅 classifier 参与训练。可训练参数 33,306（1.45\%），耗时 328.15 s，显存 3537 MB。最优准确率 \textbf{17.31\%}（第 10 epoch）。backbone 未经预训练，特征提取能力有限，冻结后仅分类头无法学习有效分类边界。
-
-\textbf{全量微调。}所有参数参与训练。可训练参数 2,291,290，耗时 544.21 s，显存 4623 MB。最优准确率 \textbf{51.92\%}（第 10 epoch），三种策略中最高。训练准确率后期接近 1.0，验证从第 10 epoch 后下降，呈现明显过拟合。
-
-\textbf{LoRA 微调。}backbone 主分支冻结，所有 $1\times1$ 逐点卷积层插入低秩分支（$r=4,\alpha=8.0$）。可训练参数 107,418，耗时 550.82 s，显存 3599 MB。最优准确率 \textbf{40.38\%}（第 14 epoch）。LoRA 过拟合程度比全量微调更轻，低秩约束可能起隐式正则化效果。训练时间略长于全量微调（550.82 vs 544.21 s），原因是低秩分支增加了前向计算。
-
-\subsection{三种策略对比分析}
-
-\cref{tab:finetune_compare} 汇总了三种微调策略的关键指标。结果表明：（1）准确率全量 $>$ LoRA $>$ 冻结，随机初始化条件下更多可训练参数意味着更强的任务适应能力；（2）LoRA 以全量 4.7\% 的可训练参数量取得 40.38\%，参数效率突出，显存与冻结微调接近（3599 vs 3537 MB）；（3）全量微调过拟合最严重，LoRA 的低秩约束具有一定正则化效果。
-
-\begin{table}[!htb]
-  \centering
-  \caption{自实现 MobileNetV2 三种微调策略对比（无预训练）}
-  \label{tab:finetune_compare}
-  \small
-  \begin{tabular}{@{}lcccc@{}}
-    \toprule
-    \textbf{微调策略} & \textbf{可训练参数} & \textbf{训练时间 (s)} & \textbf{显存 (MB)} & \textbf{准确率} \\
-    \midrule
-    冻结微调 & 33,306   & 328.15 & 3537 & 17.31\% \\
-    全量微调 & 2,291,290& 544.21 & 4623 & 51.92\% \\
-    LoRA 微调& 107,418  & 550.82 & 3599 & 40.38\% \\
+    LeNet5 + MNIST 从零训练 & 60000 & 10000 & 61684 & 266.77 s & 98.60\% \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 \begin{figure}[!htb]
   \centering
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/train_freeze.png}
-    \caption{冻结微调}
-    \label{fig:self_freeze}
-  \end{subfigure}
-  \hfill
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/train_full_official.png}
-    \caption{全量微调}
-    \label{fig:self_full}
-  \end{subfigure}
-  \vskip 6pt
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/train_lora_official.png}
-    \caption{LoRA 微调}
-    \label{fig:self_lora}
-  \end{subfigure}
-  \hfill
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/train_full_strong_aug_official.png}
-    \caption{加强数据增强}
-    \label{fig:self_aug}
-  \end{subfigure}
-  \caption{自实现 MobileNetV2-1.0 在冻结微调、全量微调、LoRA 微调及加强数据增强下的训练曲线}
-  \label{fig:self_curves}
+  \includegraphics[width=0.86\linewidth]{figures/curve_lenet_mnist.png}
+  \caption{LeNet5 在 MNIST 上的训练曲线}
+  \label{fig:curve_mnist}
 \end{figure}
 
-如\cref{fig:self_curves} 所示，随机初始化下冻结微调提升有限，全量微调训练准确率快速升高但验证集出现明显过拟合波动，LoRA 在较少可训练参数下取得中等性能且过拟合更轻，加强数据增强未带来明显收益——验证曲线与默认增强几乎重合，说明增强策略与当前数据分布并未充分匹配。
+\section{LeNet5 垃圾分类实验}
 
-\section{模型改进实验：加强数据增强}
-
-为探索数据增强对分类准确率的影响，在自实现 MobileNetV2 全量微调基础上进行改进实验。基线为默认增强（仅随机水平翻转），改进为启用 \texttt{--strong\_aug}（额外加入颜色扰动和 $\pm 12^\circ$ 随机旋转），其他超参数一致。结果如\cref{tab:improve_compare} 所示。
+垃圾分类四组对比实验结果如\cref{tab:garbage_compare} 所示。
 
 \begin{table}[!htb]
   \centering
-  \caption{加强数据增强实验对比}
-  \label{tab:improve_compare}
+  \caption{LeNet5 垃圾分类训练与微调结果}
+  \label{tab:garbage_compare}
   \small
-  \begin{tabular}{@{}lccccc@{}}
+  \begin{tabular}{@{}lrrrrr@{}}
     \toprule
-    \textbf{实验} & \textbf{改动} & \textbf{可训练参数} & \textbf{训练时间 (s)} & \textbf{显存 (MB)} & \textbf{准确率} \\
+    \textbf{实验} & \textbf{可训练参数} & \textbf{总参数} & \textbf{时间} & \textbf{峰值显存} & \textbf{准确率} \\
     \midrule
-    基线 & 全量微调，默认增强  & 2,291,290 & 544.21 & 4623 & 51.92\% \\
-    改进 & 全量微调，\texttt{--strong\_aug} & 2,291,290 & 539.55 & 4623 & 50.77\% \\
+    从零训练 & 63044 & 63044 & 362.80 s & 3698 MB & 3.85\% \\
+    冻结微调 & 2210 & 63044 & 376.04 s & 3610 MB & 15.38\% \\
+    全量微调 & 63044 & 63044 & 362.99 s & 3698 MB & 64.23\% \\
+    LoRA 微调 & 5106 & 65940 & 379.66 s & 3610 MB & 25.38\% \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-改进后准确率 50.77\%，略低于基线 51.92\%，未带来提升。颜色扰动和随机旋转可能扭曲了部分类别的关键视觉特征（如胶囊的文字、玻璃器皿的光泽、果皮的色彩），且小样本条件下过强增强增加了学习难度。该结果表明，增强策略需要结合数据特点，不能简单叠加强度。
+从零训练准确率仅为 3.85\%，接近 26 类随机猜测水平，说明小规模垃圾分类数据不足以让 LeNet5 从随机初始化中快速学到稳定特征。冻结微调将准确率提升到 15.38\%，说明 MNIST 预训练权重有一定帮助，但仅训练最后分类层的适应能力仍有限。
 
-\section{部分预训练权重迁移实验（自实现 MobileNetV2 + name-only 预训练）}
+全量微调达到 64.23\%，是四组对比实验中最佳结果。原因在于所有卷积层和全连接层都可以根据垃圾分类图片重新调整，能够弥补 MNIST 与垃圾分类之间的分布差异。LoRA 微调的可训练参数为 5106，显存为 3610 MB，准确率为 25.38\%，高于冻结微调但低于全量微调。
 
-\subsection{实验目的与权重加载说明}
+需要务实指出的是，LeNet5 总参数量很小，全量微调与 LoRA 微调的峰值显存只相差 88 MB，训练时间也没有减少，LoRA 反而略慢。因此在 LeNet5 这种轻量网络上，LoRA 的实际工程收益很有限。本实验中 LoRA 的意义主要在于验证低秩分支插入、主干冻结和增量参数训练的实现流程，而不是证明 LoRA 在小模型上具有实用性能优势。
 
-前述实验均未使用预训练权重。本实验引入外部 MobileNetV2 ImageNet 预训练 checkpoint，采用 name-only 策略（仅参数名完全一致时加载，不使用 shape fallback 以避免参数错配）。加载情况：loaded\_by\_name=85，loaded\_by\_shape=0，skipped=175。85 个同名参数提供了部分有效的预训练初始化，但并不等同于完整加载 ImageNet backbone。
-
-\subsection{实验配置与结果}
-
-本组包含两组全量微调实验：（1）name-only 部分预训练 + 恒定学习率 $1\times10^{-4}$；（2）在上述基础上加入 warmup（2 epoch）+ cosine 衰减（min\_lr $1\times10^{-6}$）。结果如\cref{tab:pretrained_compare} 所示。
-
-\begin{table}[!htb]
-  \centering
-  \caption{部分预训练权重迁移实验结果}
-  \label{tab:pretrained_compare}
-  \small
-  \begin{tabular}{@{}lllccc@{}}
-    \toprule
-    \textbf{实验} & \textbf{预训练加载} & \textbf{学习率策略} & \textbf{时间 (s)} & \textbf{显存 (MB)} & \textbf{准确率} \\
-    \midrule
-    全量微调基线 & 无（随机初始化） & constant & 544.21 & 4623 & 51.92\% \\
-    部分预训练  & name-only, loaded=85 & constant & 553.97 & 4453 & 61.15\% \\
-    部分预训练 + 衰减 & name-only, loaded=85 & cosine + warmup & 543.50 & 4453 & 68.46\% \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\subsection{分析}
-
-（1）部分预训练权重使准确率从 51.92\% 提升至 61.15\%（+9.23 pp），即使仅 85 个同名参数仍提供了有效特征初始化。（2）cosine 衰减进一步提至 68.46\%（+7.31 pp），学习率调度对预训练特征的保留起关键作用。（3）这组实验作为自实现模型内部的消融，展示了初始化和学习率调度各自的作用。
+\section{训练曲线}
 
 \begin{figure}[!htb]
   \centering
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/train_full_pretrained_name.png}
-    \caption{部分预训练 + constant lr}
-    \label{fig:pretrained_const}
-  \end{subfigure}
-  \hfill
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/train_full_pretrained_name_cosine.png}
-    \caption{部分预训练 + cosine 衰减}
-    \label{fig:pretrained_cosine}
-  \end{subfigure}
-  \caption{自实现 MobileNetV2-1.0 在部分 name-only 预训练与 cosine 学习率衰减下的训练曲线}
-  \label{fig:pretrained_curves}
+  \includegraphics[width=0.82\linewidth]{figures/curve_lenet_garbage_scratch.png}
+  \caption{LeNet5 垃圾分类从零训练曲线}
+  \label{fig:curve_scratch}
 \end{figure}
 
-如\cref{fig:pretrained_curves} 所示，部分预训练使训练初期收敛更快，验证准确率起点明显高于随机初始化；cosine 学习率衰减进一步改善了验证准确率的变化趋势，后期验证曲线更加稳定。这表明即使是不完整的预训练初始化，配合合理的学习率调度也能对小样本分类产生可观的帮助。
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.82\linewidth]{figures/curve_lenet_garbage_freeze.png}
+  \caption{LeNet5 垃圾分类冻结微调曲线}
+  \label{fig:curve_freeze}
+\end{figure}
 
-\section{官方 MindCV MobileNetV2-1.0 完整预训练拓展实验}
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.82\linewidth]{figures/curve_lenet_garbage_full.png}
+  \caption{LeNet5 垃圾分类全量微调曲线}
+  \label{fig:curve_full}
+\end{figure}
 
-\subsection{实验动机与模型选择}
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.82\linewidth]{figures/curve_lenet_garbage_lora.png}
+  \caption{LeNet5 垃圾分类 LoRA 微调曲线}
+  \label{fig:curve_lora}
+\end{figure}
 
-自实现 MobileNetV2 因参数命名与官方 checkpoint 不一致（仅 85 个同名参数匹配），不能充分利用 ImageNet 预训练权重。为此引入 MindCV 官方模型 \texttt{mobilenet\_v2\_100\_224}（宽度 1.0，总参数 2,291,290），在官方模型结构下加载匹配的 ImageNet 预训练 checkpoint。加载报告：loaded=260（backbone 主要参数成功加载），skipped=163（优化器状态、动量、原分类头等），not\_loaded=2（新 26 类分类头参数，随机初始化）。
+\section{模型改进实验}
 
-\subsection{实验设计与配置}
-
-本组实验训练配置与前面保持一致（batch\_size=16，Adam，权重衰减 $1\times10^{-4}$，epoch=24），设置四组对比：freeze（冻结 backbone，仅训练分类头，lr $1\times10^{-3}$）；full constant（所有参数参与训练，lr $1\times10^{-4}$）；full cosine（warmup 2 epoch + cosine 衰减至 min\_lr $1\times10^{-6}$）；LoRA（冻结 backbone，backbone 后部 12 个 $1\times1$ 卷积层插入低秩分支，$r=4,\alpha=8$，同时训练分类头）。
-
-\subsection{实验结果}
-
-实验结果如\cref{tab:mindcv100_compare} 所示。
+模型改进实验在全量微调基础上启用 \texttt{--strong\_aug}，即增加随机旋转和随机水平翻转。除增强项外，epoch、batch size、学习率、权重衰减、输入尺寸和随机种子均保持一致。结果如\cref{tab:aug_compare} 所示。
 
 \begin{table}[!htb]
   \centering
-  \caption{MindCV 官方 MobileNetV2-1.0 完整预训练拓展实验结果}
-  \label{tab:mindcv100_compare}
-  \footnotesize
-  \begin{tabular}{@{}lcccccc@{}}
+  \caption{强数据增强改进实验}
+  \label{tab:aug_compare}
+  \begin{tabular}{@{}lrrrr@{}}
     \toprule
-    \textbf{微调策略} & \textbf{学习率} & \textbf{总参数} & \textbf{可训练} & \textbf{显存 (MB)} & \textbf{时间 (s)} & \textbf{准确率} \\
+    \textbf{实验} & \textbf{改动} & \textbf{可训练参数} & \textbf{时间} & \textbf{准确率} \\
     \midrule
-    freeze       & constant        & 2,291,290 & 33,306  & 3367 & 378.99 & 87.31\% \\
-    full constant& constant        & 2,291,290 & 2,291,290& 4453 & 627.08 & 8.08\% \\
-    full cosine  & cosine + warmup & 2,291,290 & 2,291,290& 4453 & 622.66 & \textbf{91.15\%} \\
-    LoRA         & constant        & 2,338,906 & 80,922  & 3429 & 459.41 & 89.62\% \\
+    全量微调基线 & 默认预处理 & 63044 & 362.99 s & 64.23\% \\
+    强数据增强 & 随机旋转 + 水平翻转 & 63044 & 364.80 s & 38.85\% \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 \begin{figure}[!htb]
   \centering
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/curve_mindcv_mobilenet_v2_100_full_cosine.png}
-    \caption{full + cosine}
-    \label{fig:mindcv100_cosine}
-  \end{subfigure}
-  \hspace{0.02\textwidth}
-  \begin{subfigure}[b]{0.48\textwidth}
-    \centering
-    \includegraphics[width=\textwidth]{figures/curve_mindcv_mobilenet_v2_100_lora_real.png}
-    \caption{LoRA}
-    \label{fig:mindcv100_lora}
-  \end{subfigure}
-  \caption{MindCV MobileNetV2-1.0 官方预训练模型在 full+cosine 与 LoRA 策略下的训练曲线}
-  \label{fig:mindcv100_curves}
+  \includegraphics[width=0.82\linewidth]{figures/curve_lenet_garbage_full_aug.png}
+  \caption{LeNet5 强数据增强改进实验曲线}
+  \label{fig:curve_aug}
 \end{figure}
 
-如\cref{fig:mindcv100_curves} 所示，full + cosine 组在 warmup 阶段（前 2 epoch）后验证准确率稳步上升，cosine 衰减使后期学习率逐渐降低，验证准确率持续提升至 91\% 左右，训练准确率逐渐接近 1.0 但验证未出现严重崩坏，衰减策略有效抑制了过拟合。LoRA 组验证准确率在前几个 epoch 快速上升并稳定在 87--89\%，少量低秩可训练参数（80,922 个）即可有效适应垃圾分类任务，收敛更快且验证波动更小。
+强数据增强没有带来提升，准确率从 64.23\% 降至 38.85\%。这不是一个可以简单解释为“增强不适合垃圾分类”的结果，因为水平翻转和适度旋转通常属于保持标签不变的数据增强。为排查原因，本文额外保存了增强前后的输入可视化，如\cref{fig:preprocess_preview} 所示。
 
-\subsection{结果分析}
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.92\linewidth]{figures/preprocess_lenet_preview.png}
+  \caption{LeNet5 输入预处理可视化：baseline 与 strong\_aug 对比}
+  \label{fig:preprocess_preview}
+\end{figure}
 
-\textbf{（1）冻结微调——预训练特征的有效迁移。}冻结 backbone 仅训练 33,306 个分类头参数即达 87.31\%，远超自实现随机初始化模型的所有结果（最高 51.92\%）。这直接证明完整 ImageNet 预训练特征对垃圾分类任务有显著的迁移价值。
+可视化结果显示，随机旋转后的 $32\times32$ 灰度图出现了明显黑色边框。由于 LeNet5 输入尺寸很小，这些边框在图像中占比较高，可能成为与类别无关的强伪特征，干扰模型学习。更合理的做法是调整旋转填充值、使用中心裁剪/反射填充，或先在更高分辨率下增强再缩放。因此本文将该实验视为一次负向消融：它暴露了增强算子配置与低分辨率输入之间的冲突，而不是说明数据增强思想本身无效。
 
-\textbf{（2）常量学习率全量微调——微调不稳定的反例。}全量微调（constant lr）仅取得 8.08\%，远低于冻结微调的 87.31\%。恒定学习率下所有 backbone 参数共同更新，预训练特征在训练初期即被快速破坏（灾难性遗忘），加之训练集规模小，伴随严重过拟合风险。这组实验是一个重要的反例：预训练模型的全量微调对学习率策略高度敏感，合适的调度策略是成功微调的前提。
+\section{综合分析}
 
-\textbf{（3）cosine 学习率衰减的关键作用。}引入 warmup + cosine 衰减后，全量微调准确率从 8.08\% 跃升至 91.15\%（+83.07 pp），为所有实验中的最佳结果。warmup 避免了训练初期大幅破坏预训练特征，cosine 衰减使后期以极小学习率（降至 $1\times10^{-6}$）精细调整参数。
+从准确率看，全量微调明显优于冻结微调和 LoRA 微调，说明当前任务需要更新全部 LeNet5 参数以适配真实垃圾图片。从可训练参数看，冻结微调最省参数，仅 2210 个；LoRA 微调为 5106 个，在显存占用与冻结微调相近的情况下取得更高准确率；全量微调参数最多，但由于 LeNet5 规模较小，训练成本仍可接受。
 
-\textbf{（4）LoRA 微调的参数效率。}LoRA 保持 backbone 预训练参数不变，仅训练 80,922 个低秩分支参数（占总参数量 3.5\%），取得 89.62\%。相比冻结微调（87.31\%），LoRA 准确率提升 2.31 个百分点；相比全量 cosine（91.15\%），准确率低 1.53 个百分点，但可训练参数仅为后者的 3.5\%，显存从 4453 MB 降至 3429 MB，是参数效率和准确率之间的有效折中方案。
+从显存看，冻结微调和 LoRA 微调峰值显存为 3610 MB，低于全量微调和从零训练的 3698 MB，但差距只有 88 MB。训练时间差异也不大，主要受数据加载和容器开销影响。综合而言，在 LeNet5 这种小模型上，全量微调是准确率最优策略；LoRA 的工程节省并不明显，更适合作为参数高效微调机制的实现验证；冻结微调适合作为低成本基线。
 
-\section{补充实验：MindCV MobileNetV2-0.75 可行性验证}
+\section{进阶对照实验：MobileNetV2}
 
-在获得官方 1.0 结果之前，使用 MindCV \texttt{mobilenet\_v2\_075\_224}（0.75 宽度倍率，1.42M 参数）进行了早期验证。因其参数量与 1.0（2.29M）不同，不作为同模型横向比较。详细结果见附录 B，关键发现与 1.0 趋势一致：冻结 83.85\%，cosine 全量 90.77\%，LoRA 87.69\%。主结论以 1.0 为准。
+LeNet5 实验完成了从 MNIST 预训练到垃圾分类微调的完整链路，适合观察卷积层、全连接层、冻结策略和 LoRA 分支的具体作用。但从真实垃圾分类任务本身看，LeNet5 的输入被压缩为 $32\times32$ 灰度图，模型容量也较小，容易形成性能上限。为进一步回答“如果使用课程资料中更接近实际应用的轻量级网络，垃圾分类可以达到什么水平”，本文加入 MobileNetV2 进阶对照实验。
 
-\section{全部实验综合对比}
+MobileNetV2 对照实验和 LeNet5 的关键差异有三点。第一，输入保持 RGB 三通道并 resize 到 $224\times224$，能够保留颜色和更丰富的局部纹理；第二，网络由倒残差模块和 depthwise separable convolution 组成，参数量明显高于 LeNet5，但仍属于轻量级 CNN；第三，官方 ImageNet 预训练权重提供了大规模自然图像上的通用视觉特征。通过这组实验，可以判断 LeNet5 结果到底受限于训练流程，还是受限于输入适配和模型表达能力。
 
-\cref{tab:all_compare} 汇总了本课程设计全部实验的关键指标，按四个实验层次分块展示。
+MobileNetV2 对照实验分为两条线。第一条线是自实现 MobileNetV2，用于观察在没有完整匹配官方预训练权重时，大模型是否自然优于小模型。第二条线是 MindCV 官方 MobileNetV2，用于观察结构、参数名和预训练 checkpoint 完整匹配时，迁移学习在垃圾分类上的实际表现。
+
+\subsection{自实现 MobileNetV2 基线}
+
+自实现 MobileNetV2 使用 RGB 输入和 $224\times224$ 分辨率，参数量约 229 万。该模型主要由 ConvBNReLU、InvertedResidual 和全局平均池化分类头组成。与 LeNet5 不同，它保留了 RGB 颜色信息，并使用 ImageNet 常用均值和标准差归一化。
+
+未加载完整匹配的官方预训练权重时，三种策略结果如\cref{tab:mobile_self} 所示。
 
 \begin{table}[!htb]
   \centering
-  \caption{全部实验综合对比}
-  \label{tab:all_compare}
-  \scriptsize
-  \begin{tabular}{@{}lllllccc@{}}
+  \caption{自实现 MobileNetV2 基线结果}
+  \label{tab:mobile_self}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
     \toprule
-    \textbf{模型} & \textbf{预训练} & \textbf{策略} & \textbf{学习率} & \textbf{总/可训练} & \textbf{显存} & \textbf{时间} & \textbf{准确率} \\
+    \textbf{策略} & \textbf{可训练参数} & \textbf{总参数} & \textbf{时间} & \textbf{准确率} \\
     \midrule
-    \multicolumn{8}{c}{\textbf{课程基础：LeNet5 MNIST 预训练迁移}} \\
-    \cmidrule(lr){1-8}
-    LeNet5 & MNIST & freeze & const. & 63K / 2.2K  & 3341 & 402 & 16.92\% \\
-    LeNet5 & MNIST & full   & const. & 63K / 63K   & 3429 & 369 & 67.31\% \\
-    \midrule
-    \multicolumn{8}{c}{\textbf{自实现 MobileNetV2-1.0（随机初始化）}} \\
-    \cmidrule(lr){1-8}
-    自实现 1.0 & 无      & freeze & const. & 2.29M / 33K   & 3537 & 328 & 17.31\% \\
-    自实现 1.0 & 无      & full   & const. & 2.29M / 2.29M & 4623 & 544 & 51.92\% \\
-    自实现 1.0 & 无      & lora   & const. & 2.37M / 107K  & 3599 & 551 & 40.38\% \\
-    自实现 1.0 & 无      & full+aug & const.& 2.29M / 2.29M & 4623 & 540 & 50.77\% \\
-    \midrule
-    \multicolumn{8}{c}{\textbf{自实现 MobileNetV2-1.0（name-only 部分预训练，loaded=85）}} \\
-    \cmidrule(lr){1-8}
-    自实现 1.0 & 85 参数 & full & const. & 2.29M / 2.29M & 4453 & 554 & 61.15\% \\
-    自实现 1.0 & 85 参数 & full & cosine & 2.29M / 2.29M & 4453 & 544 & 68.46\% \\
-    \midrule
-    \multicolumn{8}{c}{\textbf{MindCV MobileNetV2-1.0（完整预训练，loaded=260）}} \\
-    \cmidrule(lr){1-8}
-    MindCV 1.0 & 260 参数 & freeze & const. & 2.29M / 33K   & 3367 & 379 & 87.31\% \\
-    MindCV 1.0 & 260 参数 & full   & const. & 2.29M / 2.29M & 4453 & 627 & 8.08\% \\
-    MindCV 1.0 & 260 参数 & full   & cosine & 2.29M / 2.29M & 4453 & 623 & \textbf{91.15\%} \\
-    MindCV 1.0 & 260 参数 & lora   & const. & 2.34M / 81K   & 3429 & 459 & 89.62\% \\
+    freeze & 33306 & 2291290 & 328.15 s & 17.31\% \\
+    full & 2291290 & 2291290 & 544.21 s & 51.92\% \\
+    LoRA & 107418 & 2365402 & 550.82 s & 40.38\% \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-从\cref{tab:all_compare} 可得出以下主要结论：
+这组结果说明，更大的网络如果缺少高质量初始化，并不必然优于 LeNet5。自实现 MobileNetV2 全量微调为 51.92\%，低于 LeNet5 全量微调的 64.23\%。其原因主要有两点：一是垃圾分类训练集只有 2593 张，较大模型从随机或不充分预训练状态开始训练时更容易受数据规模限制；二是 MobileNetV2 依赖 BatchNorm、倒残差堆叠和更深层特征传递，如果预训练权重未完整匹配，早期训练阶段的特征分布不稳定。
 
-\textbf{（1）预训练初始化质量对迁移效果影响巨大。}随机初始化最优仅 51.92\%，部分预训练（85 参数）提至 68.46\%，完整预训练（260 参数）全量 cosine 达 91.15\%。预训练权重匹配程度直接决定了迁移学习的效果上限。
+冻结微调只有 17.31\%，说明未充分预训练的 backbone 不能直接作为特征提取器。此时只训练最后分类头，相当于用一组质量不高且不可更新的特征做线性分类，上限自然很低。LoRA 达到 40.38\%，高于冻结但低于全量，说明在较大网络中低秩分支比只训练分类头更灵活，可以对中后层特征进行一定修正；但在缺少高质量预训练表示时，LoRA 仍然无法完全替代全量参数更新。
 
-\textbf{（2）学习率调度是全量微调成败的关键。}MindCV 1.0 预训练下常量学习率全量微调因预训练特征被破坏、训练不稳定，验证准确率仅 8.08\%；cosine 衰减后达 91.15\%（+83.07 pp）。部分预训练场景下 cosine 衰减也带来 7.31 pp 提升。学习率调度策略在小样本预训练微调中至关重要。
+因此，自实现 MobileNetV2 的价值不在于取得最高准确率，而在于说明迁移学习不是“模型越大越好”的简单问题。模型结构、预训练权重、参数加载匹配程度和学习率策略必须同时成立，才能发挥现代 CNN 的优势。
 
-\textbf{（3）冻结与 LoRA 各有适用场景。}冻结微调参数最少、显存最低、耗时最短，预训练特征好时快速达可靠准确率。LoRA 以适度增加的可训练参数换取更高准确率，是参数效率和准确率的有效折中。
+\subsection{MindCV 官方预训练 MobileNetV2}
 
-\textbf{（4）不同模型不宜直接横向比较。}LeNet5 参数量仅 6 万，与 MobileNetV2 系列不在同一量级。0.75 与 1.0 版本宽度和参数量不同，两组结果不作为严格控制变量的横向比较，但实验现象趋势一致。
+进一步使用 MindCV 官方 MobileNetV2-1.0，并加载匹配的 ImageNet 预训练 checkpoint。与自实现模型相比，官方模型的结构定义、参数命名和 checkpoint 对齐程度更高，能够加载 260 个匹配参数。实验同样比较冻结微调、全量微调和 LoRA 微调，并额外测试了常量学习率与 warmup + cosine 学习率调度的差异。结果如\cref{tab:mobile_mindcv} 所示。
+
+\begin{table}[!htb]
+  \centering
+  \caption{MindCV 官方预训练 MobileNetV2-1.0 结果}
+  \label{tab:mobile_mindcv}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{策略} & \textbf{LR 策略} & \textbf{可训练参数} & \textbf{时间} & \textbf{准确率} \\
+    \midrule
+    freeze & constant & 33306 & 378.99 s & 87.31\% \\
+    full & constant & 2291290 & 627.08 s & 8.08\% \\
+    full & cosine + warmup & 2291290 & 622.66 s & 91.15\% \\
+    LoRA & constant & 80922 & 459.41 s & 89.62\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+官方预训练 MobileNetV2 的结果显著高于 LeNet5。冻结微调已达到 87.31\%，说明 ImageNet 预训练 backbone 已经具备较强的通用特征提取能力，即使只替换并训练最后分类头，也能较好地区分 26 类垃圾图像。LoRA 微调达到 89.62\%，在只训练约 8.1 万参数的情况下进一步超过冻结微调，说明低秩分支能够在保留主干预训练特征的同时，对垃圾分类的高层语义表示进行轻量修正。全量微调配合 warmup + cosine 学习率衰减达到 91.15\%，是所有实验中最高的结果，说明当优化策略合适时，开放全部参数可以进一步提高模型对目标数据分布的适配能力。
+
+值得注意的是，full constant 只有 8.08\%，远低于 freeze 和 LoRA。这个结果说明预训练模型全量微调不能简单使用固定学习率直接训练。全量开放参数后，反向传播会同时改变低层边缘纹理特征和高层语义特征；如果学习率调度不稳，模型可能在前几个 epoch 快速破坏原有预训练表示，导致验证准确率崩溃。相比之下，warmup + cosine 先用较小步长平稳适配新分类头和中高层特征，再逐步衰减学习率，有利于在“保留通用特征”和“适配新任务”之间取得平衡。
+
+从任务角度看，这组结果还说明垃圾分类图片中颜色和分辨率非常重要。例如塑料、金属、纸张、果皮等类别不仅依赖形状轮廓，也依赖颜色、反光、纹理和局部细节。LeNet5 为了适配 MNIST 预训练链路将图片灰度化并压缩到 $32\times32$，便于完成可解释的迁移学习实验；MobileNetV2 则保留更接近真实视觉任务的输入形态，因此能显著提高准确率。
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.82\linewidth]{figures/curve_mindcv_mobilenet_v2_100_full_cosine.png}
+  \caption{MindCV MobileNetV2-1.0 full + cosine 训练曲线}
+  \label{fig:mobile_full_cosine}
+\end{figure}
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.82\linewidth]{figures/curve_mindcv_mobilenet_v2_100_lora_real.png}
+  \caption{MindCV MobileNetV2-1.0 LoRA 微调曲线}
+  \label{fig:mobile_lora}
+\end{figure}
+
+\subsection{MobileNetV2 中 LoRA 的意义}
+
+LeNet5 上的 LoRA 边际收益有限，因为模型本身只有约 6.3 万参数。MobileNetV2 上的 LoRA 更能体现参数高效微调的意义：MindCV MobileNetV2-1.0 LoRA 只训练约 8.1 万参数，准确率达到 89.62\%，接近全量 cosine 微调的 91.15\%，同时训练时间为 459.41 s，低于全量 cosine 的 622.66 s。
+
+在该实验中，LoRA 主要插入到 MobileNetV2 后部的 $1\times1$ pointwise convolution 层。这些层负责通道混合和高层语义特征调整，适合用低秩分支进行轻量适配。设原卷积或线性映射的权重更新为 $\Delta W$，LoRA 用两个低秩矩阵近似该更新，即 $\Delta W=BA\cdot\alpha/r$，从而避免直接训练完整权重矩阵。对于 MobileNetV2 这类参数量百万级的网络，LoRA 可以明显减少可训练参数量，并降低优化时需要保存的梯度和优化器状态。
+
+这也解释了 LeNet5 与 MobileNetV2 中 LoRA 表现的差异。LeNet5 参数太少，全量微调本身成本已经很低，LoRA 的节省空间有限；而 MobileNetV2 参数规模更大，且预训练特征更强，冻结主干后只给中后层增加低秩可训练分支，就能在较低训练成本下接近全量微调精度。因此，LeNet5 中的 LoRA 更偏向方法实现验证，MobileNetV2 中的 LoRA 更能体现参数高效微调的实际价值。
+
+\subsection{MobileNetV2-0.75 宽度版本实验}
+
+为了进一步观察模型宽度对迁移学习效果的影响，本文还测试了 MindCV MobileNetV2-0.75。该模型将通道宽度缩小，总参数约 141 万，低于 MobileNetV2-1.0 的约 229 万。结果如\cref{tab:mobile_075} 所示。
+
+\begin{table}[!htb]
+  \centering
+  \caption{MindCV MobileNetV2-0.75 补充实验结果}
+  \label{tab:mobile_075}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{策略} & \textbf{可训练参数} & \textbf{时间} & \textbf{峰值显存} & \textbf{准确率} \\
+    \midrule
+    freeze & 33306 & 378.74 s & 3367 MB & 83.85\% \\
+    full constant & 1415370 & 553.01 s & 4453 MB & 17.31\% \\
+    full cosine & 1415370 & 576.85 s & 4453 MB & 90.77\% \\
+    LoRA & 70298 & 395.93 s & 3429 MB & 87.69\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+0.75 版本的结果与 1.0 版本总体一致：冻结和 LoRA 在完整预训练权重下表现稳定，全量微调必须配合学习率衰减；常量学习率全量微调明显不可靠。full cosine 达到 90.77\%，略低于 1.0 版本的 91.15\%，说明在该数据集规模下，缩小网络宽度只带来有限准确率损失。LoRA 达到 87.69\%，低于 1.0 版本 LoRA 的 89.62\%，但仍明显高于 LeNet5 和自实现 MobileNetV2，说明高质量预训练权重比单纯增加或减少网络宽度更关键。
+
+从资源消耗看，0.75 版本 full cosine 的峰值显存为 4453 MB，高于 freeze 和 LoRA 的 3367 MB、3429 MB。LoRA 在保持较高准确率的同时，显存更接近冻结微调，这与参数高效微调的设计目标一致。该结果也补充说明：当模型规模增大后，冻结、LoRA、全量微调在资源占用上的差异会比 LeNet5 更明显。
+
+\subsection{与 LeNet5 实验的互补关系}
+
+MobileNetV2 进阶对照实验使本文结论更完整。LeNet5 适合完成课程设计中的基础迁移学习链路：先在 MNIST 上训练，再迁移到垃圾分类，并分别比较从零训练、冻结微调、全量微调和 LoRA 微调。由于 LeNet5 结构简单、层次清晰，冻结哪些层、训练哪些层、LoRA 加在哪些层都容易解释。
+
+MobileNetV2 则从真实应用角度补充说明：如果目标是提高垃圾分类准确率，应尽量保留颜色信息、使用更高输入分辨率，并加载与模型结构匹配的高质量预训练权重。从结果看，LeNet5 全量微调 64.23\% 已经说明 MNIST 初始化具有一定价值，但模型受限明显；MindCV MobileNetV2-1.0 full + cosine 达到 91.15\%，说明垃圾分类任务本身并非不可学，而是 LeNet5 的输入适配和模型容量限制了上限。
+
+因此，两组实验并不是互相替代的关系。LeNet5 回答“迁移学习、冻结微调和 LoRA 如何在一个可控的小型 CNN 中实现”，MobileNetV2 回答“在更接近实际视觉任务的输入和预训练条件下，垃圾分类性能可以提升到什么程度”。前者保证实验机制清楚，后者使结果分析更贴近真实应用。
